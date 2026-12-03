@@ -29,12 +29,15 @@ select a new evidence directory; an existing directory is rejected.
 
 The default pipeline also runs the Spdx.Compliance NUnit suite in Debug and Release,
 packs Compliance at its own version, and builds and executes the [example](compliance.md)
-in a fresh PackageReference consumer. It executes the text and JSON modes and parses
-the structured evidence for verified, prohibited, ambiguous and incomplete results.
+in a fresh PackageReference consumer. It executes the text, JSON and flat review modes.
+The JSON check covers verified, prohibited, ambiguous and incomplete results. The
+flat review example checks ordered groups and source spans, local pruning, native
+finding identity, a typed alias conflict, a syntax diagnostic and an exhausted
+review budget.
 Development verification uses the paired Expressions package. A Compliance release
 resolves Expressions and NuGet.Versioning from the configured dependency source.
 The smoke result records the candidate, assembly and restored Expressions hashes,
-the resolved dependency versions and the JSON output location.
+the resolved dependency versions and the JSON and review output locations.
 
 ## Focused checks
 
@@ -322,7 +325,7 @@ fixtures and data available in the source checkout.
 ```powershell
 ./eng/test-release.ps1
 ./eng/prepare-release.ps1 -Tag v1.2.0
-./eng/prepare-release.ps1 -Tag compliance-v0.2.0
+./eng/prepare-release.ps1 -Tag compliance-v0.3.0
 ```
 
 The standalone script tests stable/prerelease tags, malformed versions, package
@@ -368,6 +371,23 @@ Generated output paths in these instructions describe files created by a local r
 they are not links to files shipped in the repository.
 
 ## Release verification
+
+### Spdx.Compliance 0.3.0
+
+On 3 December 2026, the local Windows pipeline with SDK 10.0.404 passed 767
+Compliance and 896 Expressions tests in each of Debug and Release. The Compliance
+0.3.0 candidate passed the isolated PackageReference consumer with cached copies
+of the published Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0 dependencies.
+The consumer exercised the policy, CycloneDX evidence and flat review examples,
+including the distinct headings and escaped IDs for categories that share group kind names.
+The 30-row review matrix checks both alternative-analysis factories for exact group
+membership, ordered terms, original ranges and links to the original occurrences.
+The Windows process and persistent PATH checks passed.
+
+For distribution status and artifact checksums see
+[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.3.0) and the
+[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.3.0).
+See [hosted CI](ci.md) for platform results by commit and tag.
 
 ### Spdx.Expressions 1.2.0 and Spdx.Compliance 0.2.0
 

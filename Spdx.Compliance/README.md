@@ -6,7 +6,7 @@ Spdx.Compliance is an offline .NET 10 library for evaluating SPDX license fields
 CycloneDX 1.6 component occurrences against a caller-supplied distribution policy.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.2.0
+dotnet add package Spdx.Compliance --version 0.3.0
 ```
 
 - Load a schema 1 or 2 JSON policy with `CompliancePolicy.Load`. Schema 2 supports
@@ -28,6 +28,10 @@ dotnet add package Spdx.Compliance --version 0.2.0
   declaration. A combined assessment can still block advice for that occurrence.
 - Call `GetCategoryAnalysis()` on an alternative analysis to inspect all term occurrences
   and summarize possible and required categories across structural or fully allowed routes.
+- Call `GetReviewConcerns()` on the same analysis to report remaining classified terms
+  by category, exception pair or mixed alternative. Groups include original UTF-16 spans
+  and retain native findings and alias evidence. Check completion status before
+  using the groups. A complete result with zero groups can accompany a denial.
 - Call `CycloneDxComplianceAnalyzer.Analyze` for a CycloneDX 1.6 JSON stream. Inspect each
   occurrence's decision, declared and observed licenses, and independent correction finding.
 - Call `CycloneDxComplianceAnalyzer.AnalyzeDetailed` for per-field JSON Pointers, source-bound
@@ -51,10 +55,10 @@ A verified correction confirms the assertion matches the pinned rule. Distributi
 applicable policy rules and evidence. A complete document report describes the evaluated
 occurrences and does not issue a release approval.
 
-Version 0.2.0 declares dependencies on Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0.
+Version 0.3.0 declares dependencies on Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0.
 The application supplies all policy data and evidence. Evaluation performs no network
 or filesystem access.
 
-See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.2.0/docs/compliance.md).
-Track distribution and artifact checksums on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.2.0)
-and the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.2.0).
+See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.3.0/docs/compliance.md).
+Track distribution and artifact checksums on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.3.0)
+and the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.3.0).

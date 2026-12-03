@@ -14,16 +14,7 @@ namespace Spdx.Compliance {
             bool bindingsUsable, bool complete, CancellationToken token) {
             if(options.RouteScope is not ComplianceCategoryRouteScope.Structural and not ComplianceCategoryRouteScope.Allowed)
                 throw new ArgumentOutOfRangeException(nameof(options));
-            var ignored = new HashSet<string>(StringComparer.Ordinal);
-            if(!options.IgnoredComparisonCategories.IsDefaultOrEmpty) {
-                foreach(string id in options.IgnoredComparisonCategories) {
-                    token.ThrowIfCancellationRequested();
-                    if(string.IsNullOrWhiteSpace(id) || id != id.Trim() || !ignored.Add(id)) {
-                        const string message = "Ignored comparison categories must contain unique, nonempty IDs without outer whitespace.";
-                        throw new ArgumentException(message, nameof(options));
-                    }
-                }
-            }
+            var ignored = CategoryComparison.ReadExclusions(options.IgnoredComparisonCategories, nameof(options), token);
             if(expression is null)
                 return new(alternatives, options.RouteScope, null, [], false, complete);
             bool hasRoutes = options.RouteScope == ComplianceCategoryRouteScope.Structural
@@ -118,40 +109,19 @@ namespace Spdx.Compliance {
         }
         ComplianceCategoryOccurrence Classify(SpdxExpressionNode node, bool inScope, bool required) {
             string text = source.Substring(node.Span.Start, node.Span.Length);
-            var license = node as SpdxLicenseExpression;
-            var pair = node as SpdxWithExpression;
-            license ??= pair?.Operand as SpdxLicenseExpression;
-            if(license is null || !PolicyTerm.TryLicense(license, out var original))
+            if(terms.RewriteAtom(node) is not { } rewrite)
                 return new(node.Span, text, null, null, null, [], false, inScope, required);
-            if(pair is not null)
-                original = original.WithException(pair.ExceptionIdentifier);
-            var rewrite = terms.Rewrite(original);
-            var effective = rewrite.RuleTarget is null ? original : rewrite.Replacement;
             ImmutableArray<ComplianceCategoryMatch>.Builder? matches = null;
-            bool classified = AddTerm(original);
-            if(effective is { } mapped && mapped != original)
-                classified |= AddTerm(mapped);
-            return new(node.Span, text, original.Text, effective?.Text, rewrite.Evidence(), matches?.ToImmutable() ?? [], classified, inScope, required);
-            bool AddTerm(PolicyTerm term) {
-                if(term.Exception is not null)
-                    AddMatch(term.Left);
-                return AddMatch(term);
-            }
-            bool AddMatch(PolicyTerm term) {
-                if(!terms.TryCategories(term, out var tags))
-                    return false;
-                string key = term.Text;
-                if(matches is null)
-                    matches = ImmutableArray.CreateBuilder<ComplianceCategoryMatch>();
-                else {
-                    foreach(var match in matches) {
-                        if(match.Term == key)
-                            return true;
-                    }
+            bool classified = false;
+            if(terms.HasCategoryRules) {
+                foreach(var rule in terms.CategoryRules(rewrite)) {
+                    matches ??= ImmutableArray.CreateBuilder<ComplianceCategoryMatch>();
+                    matches.Add(new(rule.Key.Text, rule.Tags));
+                    classified |= rule.IsExact;
                 }
-                matches.Add(new(key, tags));
-                return true;
             }
+            return new(node.Span, text, rewrite.Original.Text, rewrite.Effective?.Text, rewrite.Evidence(),
+                matches?.ToImmutable() ?? [], classified, inScope, required);
         }
     }
 }

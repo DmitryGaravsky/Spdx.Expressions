@@ -12,6 +12,8 @@ namespace Spdx.Compliance.Examples {
         static int Main(string[] args) {
             if(args is ["--json"])
                 return EvidenceExample.Run();
+            if(args is ["--review"])
+                return ReviewExample.Run();
             if(args.Length != 0)
                 return 1;
             using(var catalog = new MemoryStream("""

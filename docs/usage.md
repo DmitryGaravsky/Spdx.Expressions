@@ -27,6 +27,8 @@ metadata and document-scoped reference lookup require 1.1.0 or later. To try the
 working copy, use a verified [local package](#use-a-local-package). Typed parse limits
 and rechecking a parsed expression require 1.2.0 or later.
 See the [compatibility policy](compatibility.md) for the 1.x guarantees.
+For component policy reports using Spdx.Compliance 0.3.0, see the
+[flat review example](compliance.md#report-residual-review-concerns).
 
 ## Run the examples
 

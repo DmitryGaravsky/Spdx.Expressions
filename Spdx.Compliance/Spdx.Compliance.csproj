@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version">
   <PropertyGroup>
-    <ComplianceVersion Condition="'$(ComplianceVersion)' == ''">0.2.0</ComplianceVersion>
+    <ComplianceVersion Condition="'$(ComplianceVersion)' == ''">0.3.0</ComplianceVersion>
     <Version>$(ComplianceVersion)</Version>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Offline component-level license policy evaluation for SPDX expressions and CycloneDX 1.6 JSON.</Description>
-    <PackageReleaseNotes>Reuses parsed expressions and verifies source-bound choices and CycloneDX conclusions. Adds route recommendations, scoped category analysis, schema 2 profiles and notice rules, trusted corrections, and coverage-aware aggregation.</PackageReleaseNotes>
+    <Description>Offline license policy evaluation for SPDX expressions and CycloneDX 1.6 JSON, with source-linked residual review concerns.</Description>
+    <PackageReleaseNotes>Adds GetReviewConcerns for source-linked category, exception and mixed-alternative concerns after choice binding and local route pruning. Reports typed projection gaps and preserves existing decision, route and category contracts.</PackageReleaseNotes>
     <PackageTags>spdx;license;policy;cyclonedx;sbom</PackageTags>
   </PropertyGroup>
   <ItemGroup>

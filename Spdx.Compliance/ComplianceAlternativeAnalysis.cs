@@ -114,12 +114,15 @@ namespace Spdx.Compliance {
         readonly SpdxParsedExpression? syntax;
         readonly CompliancePolicy policy;
         readonly ComplianceContext context;
+        readonly bool profileConfigured;
+        readonly ComplianceFinding? admissionFailure;
         internal ComplianceAlternativeAnalysis(ComplianceEvaluation evaluation, SpdxParsedExpression? syntax,
-            CompliancePolicy policy, ComplianceContext context, CancellationToken token) {
+            CompliancePolicy policy, ComplianceContext context, bool profileConfigured, CancellationToken token) {
             Evaluation = evaluation;
             this.syntax = syntax;
             this.policy = policy;
             this.context = context;
+            this.profileConfigured = profileConfigured;
             var finding = evaluation.Finding;
             bool blocked = finding.Reason == ComplianceReason.ProhibitedPresence;
             if(blocked)
@@ -128,6 +131,8 @@ namespace Spdx.Compliance {
             if(syntax is not null && evaluation.IsComplete && finding.Kind is not null &&
                 finding.Decision is not ComplianceDecision.Invalid and not ComplianceDecision.Unknown)
                 Root = AlternativeProjection.Build(finding, Active, token, ref hasOpenChoices);
+            else
+                admissionFailure = finding;
             HasOpenChoices = hasOpenChoices;
             Availability = blocked ? Unavailable : Root?.Availability ?? Unavailable;
             token.ThrowIfCancellationRequested();
@@ -142,6 +147,49 @@ namespace Spdx.Compliance {
         public ComplianceRouteAvailability Availability { get; }
         /// <summary>Gets whether the tree contains an open OR outside discarded branches.</summary>
         public bool HasOpenChoices { get; }
+        /// <summary>Explains residual classified occurrences after accepted choices and local availability are applied.</summary>
+        /// <remarks>The result preserves the original evaluation. A complete projection can have zero review groups.
+        /// An unavailable or incomplete projection returns issues without partial groups, occurrences or choices.</remarks>
+        /// <exception cref="System.ArgumentException">A comparison category ID is null, empty, padded or duplicated.</exception>
+        /// <exception cref="System.ArgumentOutOfRangeException">A review budget is less than one.</exception>
+        /// <exception cref="System.OperationCanceledException">Cancellation was requested.</exception>
+        public ComplianceReviewAnalysis GetReviewConcerns(ComplianceReviewOptions? options = null,
+            CancellationToken cancellationToken = default) {
+            var snapshot = ReviewProjection.SnapshotOptions(options ?? new(), cancellationToken, out var ignored);
+            if(Root is not { } root)
+                return ExplainFailedReviewAdmission(snapshot, cancellationToken);
+            return ReviewProjection.Build(this, syntax!, root, policy.Rules.Terms, snapshot, ignored, cancellationToken);
+        }
+        ComplianceReviewAnalysis ExplainFailedReviewAdmission(ComplianceReviewOptions options, CancellationToken token) {
+            token.ThrowIfCancellationRequested();
+            var issues = ImmutableArray.CreateBuilder<ComplianceReviewIssue>();
+            var finding = admissionFailure!;
+            if(finding is { Kind: null, Reason: ComplianceReason.SelectionMismatch }) {
+                // A rejected field-level selection can enclose an independently unadmitted declaration.
+                issues.Add(AdmissionIssue(finding));
+                finding = finding.Children[0];
+                if(finding.Kind is null)
+                    issues.Add(AdmissionIssue(finding));
+            }
+            else {
+                // Only groups enclosing the legacy choice copy its mismatch. Attribute it to the choice itself.
+                while(finding is { Kind: SpdxExpressionKind.Group, Reason: ComplianceReason.SelectionMismatch }) {
+                    token.ThrowIfCancellationRequested();
+                    finding = finding.Children[0];
+                }
+                issues.Add(AdmissionIssue(finding));
+            }
+            // Text admission and parsed limits can end before a known missing profile has a finding.
+            if(!profileConfigured && finding.Reason != ComplianceReason.ProfileUnconfigured)
+                issues.Add(new(ComplianceReviewIssueKind.Evaluation, ComplianceReason.ProfileUnconfigured, null, null));
+            var status = Evaluation.IsComplete ? ComplianceReviewStatus.Unavailable : ComplianceReviewStatus.Incomplete;
+            token.ThrowIfCancellationRequested();
+            return new(this, options, status, issues.ToImmutable(), [], [], []);
+        }
+        static ComplianceReviewIssue AdmissionIssue(ComplianceFinding finding) {
+            var span = finding.Diagnostics.IsEmpty ? finding.Span : finding.Diagnostics[0].Span;
+            return new(ComplianceReviewIssueKind.Evaluation, finding.Reason, finding, span);
+        }
         /// <summary>Projects occurrence categories and summarizes the requested universe of remaining routes.</summary>
         /// <remarks>Defaults to all structural routes. Category rules never change a finding or authorize distribution.
         /// A rejected choice leaves the admitted occurrences available for inspection without a whole-expression route summary.</remarks>
@@ -153,8 +201,7 @@ namespace Spdx.Compliance {
             cancellationToken.ThrowIfCancellationRequested();
             var admitted = syntax;
             bool complete = Evaluation.IsComplete;
-            bool configured = ComplianceEngine.TryProfile(policy, context, out _);
-            if(!configured && admitted is null) {
+            if(!profileConfigured && admitted is null) {
                 var field = SpdxLicenseFieldReader.Read(Evaluation.SourceText, policy.ParseOptions, cancellationToken);
                 admitted = field.Expression;
                 complete = field.Kind != SpdxLicenseFieldKind.LimitExceeded;
@@ -166,7 +213,7 @@ namespace Spdx.Compliance {
             }
             bool bindingsUsable = Root is not null;
             IReadOnlyDictionary<(int, int), int>? structuralChoices = null;
-            if(!configured && admitted is not null) {
+            if(!profileConfigured && admitted is not null) {
                 if(context.OrSelections is { } exact && context.SelectedBranch is null) {
                     structuralChoices = exact.Bind(admitted, cancellationToken);
                     bindingsUsable = structuralChoices is not null;

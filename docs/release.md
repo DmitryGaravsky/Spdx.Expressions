@@ -15,7 +15,7 @@ Each library has its own release tag, version and output directory.
 | Package | Example tag | Prepared release directory |
 | --- | --- | --- |
 | Spdx.Expressions | `v1.2.0` | `artifacts/release/1.2.0` |
-| Spdx.Compliance | `compliance-v0.2.0` | `artifacts/release/compliance/0.2.0` |
+| Spdx.Compliance | `compliance-v0.3.0` | `artifacts/release/compliance/0.3.0` |
 
 Development builds read the Expressions version from Directory.Build.props and the
 Compliance version from Spdx.Compliance.csproj. The SDK version and
@@ -34,8 +34,8 @@ Record rehearsal results with the date and artifact tested.
 ./eng/test-release.ps1
 ./eng/prepare-release.ps1 -Tag v1.2.0
 ./eng/verify-release-assets.ps1 -Version 1.2.0 -Directory ./artifacts/release/1.2.0
-./eng/prepare-release.ps1 -Tag compliance-v0.2.0
-./eng/verify-release-assets.ps1 -PackageId Spdx.Compliance -Version 0.2.0 -Directory ./artifacts/release/compliance/0.2.0
+./eng/prepare-release.ps1 -Tag compliance-v0.3.0
+./eng/verify-release-assets.ps1 -PackageId Spdx.Compliance -Version 0.3.0 -Directory ./artifacts/release/compliance/0.3.0
 ```
 
 Verification includes offline release-script tests with synthetic packages and substituted
@@ -44,10 +44,11 @@ prepare-release.ps1 accept an optional RestoreSource for a local feed. For a Com
 release the smoke test restores the candidate by exact version from its own local feed.
 It resolves Spdx.Expressions and NuGet.Versioning from NuGet.org by default, or from
 RestoreSource when supplied. Use `-DependencySource <feed>` to select a separate feed
-containing the intended dependency packages. Compliance 0.2.0 requires
-Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0. Distribute Expressions 1.2.0 first
-and verify both dependencies in the [NuGet registry](https://www.nuget.org/) before
-the Compliance release.
+containing the intended dependency packages. For Compliance 0.3.0, use
+[Spdx.Expressions 1.2.0](https://www.nuget.org/packages/Spdx.Expressions/1.2.0) and
+[NuGet.Versioning 8.0.0](https://www.nuget.org/packages/NuGet.Versioning/8.0.0).
+The release consumer exercises the flat review query and the existing policy and
+CycloneDX example modes with those dependencies.
 
 Preparation validates the tag, runs the complete pipeline for the selected library, then copies
 the exact tested nupkg into a new release directory. The tag applies to the selected

@@ -43,9 +43,9 @@ Selected bytes/streams ──→ bounded acquisition and schema checks ───
 | Spdx.Expressions/Data | Exact upstream source bytes, provenance and notices |
 | Spdx.Expressions.Tests | Independent NUnit fixtures |
 | Spdx.Expressions.Examples | Runnable public-API scenarios with documented output |
-| Spdx.Compliance | Distribution policy, structural conclusion comparison, decision trees, route availability, categories, correction verification, actions and occurrence aggregation |
+| Spdx.Compliance | Distribution policy, structural conclusion comparison, decision trees, route availability, category and residual review queries, correction verification, actions and occurrence aggregation |
 | Spdx.Compliance.Tests | Policy, decision, evidence and per-occurrence regression tests |
-| Spdx.Compliance.Examples | Runnable policy and CycloneDX example used by the isolated package consumer |
+| Spdx.Compliance.Examples | Runnable policy, CycloneDX and flat review examples used by the isolated package consumer |
 | eng | Verification driver, process watchdog and external package consumer |
 
 Expression types use the `Spdx.Expressions` namespace. Policy and component APIs
@@ -115,11 +115,13 @@ Direct conclusion evaluation ──────────┘       ├──�
                                                 │
 Source-identified evaluations ──────────────────┴──→ effective occurrence aggregation and coverage
 
-Single declaration ──→ ordinary finding tree ──→ route availability ──→ verified route
-                                                       │                 or ranked recommendation
-                                                       └──→ category projection
-                                                                    ↑
-                                                original syntax + exact category rules
+Single declaration ──→ ordinary finding tree ──→ alternative analysis
+                                                         │
+                                                         ├──→ verified route or ranked recommendation
+                                                         ├──→ structural or allowed category projection ──┐
+                                                         └──→ residual review projection ─────────────────┤
+                                                                                                          ↑
+                                                                shared atomic rewrite and category matching
 
 Spdx.Compliance ──→ Spdx.Expressions (field reader, catalogue, reference context)
                  └→ NuGet.Versioning (package versions and selectors)
@@ -139,6 +141,17 @@ Schema 2 aliases supply effective terms to policy evaluation and presence checks
 Comparison and replay continue to operate on original syntax. The category
 projection combines exact rule matches with the original occurrence tree and
 local availability, retaining branches outside the requested route scope.
+The opt-in review projection shares atomic rewrite and exact category matching.
+It uses the admitted alternative root and original syntax directly. When admission
+fails, the alternative analysis traces the cause on request using the finding that
+blocked admission and the profile outcome from evaluation. It retains native
+finding links and diagnostic spans, including when a presence rule controls the
+overall decision. Review follows the original admission outcome. The structural
+category query can still inspect the declaration when evaluation skipped admission.
+Review folds residual tag sets after accepted choices and local availability, then
+attributes immutable occurrence evidence and groups in a separate traversal.
+Query-local budgets bound category work and emitted memberships. Choice parent links
+preserve source paths without copying them for every occurrence.
 Correction verification checks a pinned catalog against either the original
 NuGet component data or a trusted subject supplied for a declared kind. Its
 evidence travels beside the distribution decision. The optional CycloneDX evidence

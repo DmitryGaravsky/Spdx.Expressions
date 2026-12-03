@@ -14,7 +14,7 @@ It also runs the typed parser-budget JSON example in the runner and as a standal
 program against the packed library.
 The Compliance consumer restores the exact candidate from a dedicated local feed into
 an empty cache, checks its dependency declarations, resolved versions and hashes, and
-runs the policy and CycloneDX examples in text and JSON modes. Development CI supplies
+runs the policy, CycloneDX and flat residual review examples. Development CI supplies
 the paired Expressions build on the same feed and checks its restored hash.
 
 ```text

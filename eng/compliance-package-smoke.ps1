@@ -39,7 +39,8 @@ $dependencies = [Security.SecurityElement]::Escape($DependencySource)
 </configuration>
 "@ | Set-Content -Encoding utf8 "$workspace/NuGet.Config"
 Copy-Item -LiteralPath "$root/global.json" -Destination $workspace
-Copy-Item -LiteralPath "$root/Spdx.Compliance.Examples/Program.cs", "$root/Spdx.Compliance.Examples/EvidenceExample.cs" -Destination $workspace
+$examples = "$root/Spdx.Compliance.Examples"
+Copy-Item -LiteralPath "$examples/Program.cs", "$examples/EvidenceExample.cs", "$examples/ReviewExample.cs" -Destination $workspace
 @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -115,6 +116,28 @@ if ($json.Verified.Reason -cne 'ChoiceAllowed' -or $json.Strict.Reason -cne 'Pro
     $json.Correction.WithoutIdentity -cne 'MissingTrustedIdentity') {
     throw 'The packaged evidence example did not produce the expected JSON outcomes.'
 }
+Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--review') -LogBase "$output/review"
+$expectedCollision = @'
+Group heading collisions
+Review = Complete, groups = 5
+  MixedAlternatives
+    GPL-3.0-only: 1+12
+    LGPL-2.1-only: 17+13
+  Exception
+    GPL-2.0-only WITH Classpath-exception-2.0: 36+32
+  Category "Exception"
+    MPL-2.0: 73+7
+  Category "MixedAlternatives"
+    MPL-2.0: 73+7
+  Category "quoted \u0022id\u0022\\path\nnext"
+    MPL-2.0: 73+7
+Review = Unavailable, groups = 0
+'@
+$reviewOutput = (Get-Content -LiteralPath "$output/review.stdout.log" -Raw).Replace("`r`n", "`n")
+$expectedCollision = $expectedCollision.Replace("`r`n", "`n")
+if (-not $reviewOutput.Contains("`n$expectedCollision`n", [StringComparison]::Ordinal)) {
+    throw 'The packaged review example did not distinguish group kinds and JSON-escaped category IDs.'
+}
 [ordered]@{ package = $name; sha256 = $hash.ToLowerInvariant(); assemblySha256 = $dllHash.ToLowerInvariant()
     version = $Version; workspace = $workspace; dependencies = $dependencyVersions; expressionsSha256 = $expressionsHash.ToLowerInvariant()
-    jsonExample = 'evidence.stdout.log'; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"
+    jsonExample = 'evidence.stdout.log'; reviewExample = 'review.stdout.log'; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"

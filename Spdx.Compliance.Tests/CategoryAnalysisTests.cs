@@ -156,6 +156,94 @@ namespace Spdx.Compliance.Tests {
             Assert.That(projection.Occurrences[2].IsClassified, Is.False);
             Assert.That(projection.RequiredCategories, Is.EqualTo(new[] { "original", "pair", "target" }));
         }
+        [TestCase("LLVM-exception", false)]
+        [TestCase("Classpath-exception-2.0", false)]
+        [TestCase("LLVM-exception", true)]
+        [TestCase("Classpath-exception-2.0", true)]
+        public void PairAliasCollisionRetainsSourceCategoriesUnderReviewOrExactDenial(string exception, bool deny) {
+            const string original = "GPL-2.0-with-classpath-exception";
+            const string target = "GPL-2.0-only WITH Classpath-exception-2.0";
+            string pair = original + " WITH " + exception;
+            string text = "MIT OR " + pair;
+            string denial = deny ? $""","denyExactPairs":["{pair}"]""" : "";
+            var policy = Fixtures.Policy($$"""
+                {"schemaVersion":2,"id":"pair-collision","allow":["MIT"],"preferredLicenses":["MIT"],
+                 "allowExactPairs":["{{target}}"]{{denial}},"termAliases":{"{{original}}":"{{target}}"},
+                 "termCategories":{"{{original}}":["source"],"{{pair}}":[],
+                  "GPL-2.0-only":["mapped-left"],"{{target}}":["mapped-pair"]}
+                }
+                """);
+            var parsed = SpdxExpressionParser.Parse(text).Expression!;
+            var fromText = ComplianceEngine.AnalyzeAlternatives(text, policy);
+            var fromParsed = ComplianceEngine.AnalyzeParsedAlternatives(parsed, policy);
+            foreach(var alternatives in new[] { fromText, fromParsed }) {
+                var finding = alternatives.Root!.Children[1].Finding;
+                var decision = deny ? ComplianceDecision.Deny : ComplianceDecision.Review;
+                var reason = deny ? ComplianceReason.PairDenied : ComplianceReason.AliasExceptionConflict;
+                var alias = new ComplianceTermAlias(pair, original, target, null, true);
+                Assert.That((finding.Decision, finding.Reason, finding.TermAlias), Is.EqualTo((decision, reason, alias)));
+                Assert.That((finding.LicenseSpan?.Start, finding.ExceptionSpan?.Start), Is.EqualTo((7, 45)));
+                Assert.That(alternatives.GetRecommendation().Recommendation?.LicenseId, Is.EqualTo("MIT"));
+                foreach(var scope in new[] { Structural, Allowed }) {
+                    var categories = alternatives.GetCategoryAnalysis(new() { RouteScope = scope });
+                    var occurrence = categories.Occurrences[1];
+                    Assert.That((occurrence.Text, occurrence.Span.Start, occurrence.Span.Length), Is.EqualTo((pair, 7, pair.Length)));
+                    Assert.That(occurrence.CanonicalTerm, Is.EqualTo(pair));
+                    Assert.That(occurrence.EffectiveTerm, Is.Null);
+                    Assert.That(occurrence.TermAlias, Is.EqualTo(alias));
+                    Assert.That(occurrence.Matches.Select(match => match.Term), Is.EqualTo(new[] { original, pair }));
+                    Assert.That(occurrence.Matches[1].Categories, Is.Empty);
+                    Assert.That(occurrence.IsClassified, Is.True);
+                    Assert.That(occurrence.IsInScope, Is.EqualTo(scope == Structural));
+                    string[] possible = scope == Structural ? ["source"] : [];
+                    Assert.That(categories.PossibleCategories, Is.EqualTo(possible));
+                }
+            }
+        }
+        [Test]
+        public void RepeatedPairsKeepExactEmptyAndLeftOnlyRulesDistinctWithoutDuplicatingHits() {
+            const string text = "mit WITH llvm-exception AND MIT WITH LLVM-exception AND MIT WITH AdditionRef-custom AND MIT+ WITH LLVM-exception";
+            const string policyJson = """
+                {"schemaVersion":2,"id":"pair-categories","termCategories":{
+                  "MIT":["z-left","a-left"],"MIT WITH LLVM-exception":[]}}
+                """;
+            var parsed = SpdxExpressionParser.Parse(text).Expression!;
+            var alternatives = ComplianceEngine.AnalyzeParsedAlternatives(parsed, Fixtures.Policy(policyJson));
+            var structural = alternatives.GetCategoryAnalysis();
+            var allowed = alternatives.GetCategoryAnalysis(AllowedRoutes);
+            foreach(var categories in new[] { structural, allowed }) {
+                var atoms = categories.Occurrences;
+                Assert.That(atoms.Select(atom => atom.Span.Start), Is.EqualTo(new[] { 0, 28, 56, 88 }));
+                Assert.That(atoms.Select(atom => (atom.Text, atom.EffectiveTerm)), Is.EqualTo(new[] {
+                    ("mit WITH llvm-exception", "MIT WITH LLVM-exception"),
+                    ("MIT WITH LLVM-exception", "MIT WITH LLVM-exception"),
+                    ("MIT WITH AdditionRef-custom", "MIT WITH AdditionRef-custom"),
+                    ("MIT+ WITH LLVM-exception", "MIT+ WITH LLVM-exception")
+                }));
+                Assert.That(atoms.Select(atom => atom.IsClassified), Is.EqualTo(new[] { true, true, false, false }));
+                Assert.That(atoms.Select(atom => string.Join("/", atom.Matches.Select(match => match.Term))),
+                    Is.EqualTo(new[] { "MIT/MIT WITH LLVM-exception", "MIT/MIT WITH LLVM-exception", "MIT", "" }));
+                Assert.That(atoms[0].Matches[0].Categories, Is.EqualTo(new[] { "z-left", "a-left" }));
+                Assert.That(atoms[0].Matches[1].Categories, Is.Empty);
+            }
+            Assert.That(structural.RequiredCategories, Is.EqualTo(new[] { "a-left", "z-left" }));
+            Assert.That(allowed.HasConsideredRoutes, Is.False);
+            Assert.That(allowed.PossibleCategories, Is.Empty);
+        }
+        [Test]
+        public void ReferenceUnderWithRemainsExplanatoryAndUnknownLicenseStaysUnclassified() {
+            const string text = "LicenseRef-custom WITH LLVM-exception AND Unknown-License WITH LLVM-exception";
+            var alternatives = ComplianceEngine.AnalyzeAlternatives(text, Fixtures.Policy(PolicyJson));
+            var categories = alternatives.GetCategoryAnalysis();
+            Assert.That(categories.Occurrences.Select(atom => atom.Text),
+                Is.EqualTo(new[] { "LicenseRef-custom WITH LLVM-exception", "Unknown-License WITH LLVM-exception" }));
+            Assert.That(categories.Occurrences.All(atom => atom.CanonicalTerm is null && atom.EffectiveTerm is null && atom.Matches.IsEmpty),
+                Is.True);
+            var referencePair = categories.Root!.Children[0];
+            Assert.That(referencePair.Children, Is.Empty);
+            Assert.That(referencePair.Alternative!.Finding.Children.Single().Reason, Is.EqualTo(ComplianceReason.ReferenceUnresolved));
+            Assert.That(referencePair.Alternative.Finding.Reason, Is.EqualTo(ComplianceReason.PairUnlisted));
+        }
         [Test]
         public void AllowedScopeObservesGlobalPresenceAndNoticeEvidence() {
             const string json = """

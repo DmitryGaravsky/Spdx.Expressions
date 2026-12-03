@@ -89,18 +89,60 @@ namespace Spdx.Compliance {
             }
             categories = classification.ToFrozenDictionary();
         }
+        internal TermRewrite? RewriteAtom(SpdxExpressionNode node) {
+            var pair = node as SpdxWithExpression;
+            if((pair?.Operand ?? node) is not SpdxLicenseExpression license || !PolicyTerm.TryLicense(license, out var term))
+                return null;
+            if(pair is not null)
+                term = term.WithException(pair.ExceptionIdentifier);
+            return Rewrite(term);
+        }
         internal TermRewrite Rewrite(PolicyTerm term) {
             if(!aliases.TryGetValue(term.Left, out var target))
-                return new(term, null, null);
+                return new(term, null, term);
             if(term.Exception is null)
                 return new(term, target, target);
+            // An input exception cannot be applied to a pair, even when both exceptions are identical.
             if(target.Exception is not null)
                 return new(term, target, null);
             var effective = target with { Exception = term.Exception };
             return new(term, target, effective);
         }
-        internal bool TryCategories(PolicyTerm term, out ImmutableArray<string> matches) {
-            return categories.TryGetValue(term, out matches);
+        internal bool HasCategoryRules => categories.Count != 0;
+        internal IEnumerable<PolicyCategoryRule> CategoryRules(TermRewrite rewrite, bool includeRejectedTarget = false) {
+            var original = rewrite.Original;
+            var effective = rewrite.Effective;
+            bool rejected = includeRejectedTarget && effective is null;
+            var target = rejected ? rewrite.RuleTarget : effective;
+            var targetLeft = rejected ? ComplianceReviewRuleRoles.RejectedTargetLeft : ComplianceReviewRuleRoles.EffectiveLeft;
+            var targetExact = rejected ? ComplianceReviewRuleRoles.RejectedTargetExact : ComplianceReviewRuleRoles.EffectiveExact;
+            // Preserve source left/exact order, then add any distinct target left/exact hits.
+            if(original.Exception is not null && categories.TryGetValue(original.Left, out var sourceLeftTags)) {
+                var roles = ComplianceReviewRuleRoles.SourceLeft | TargetRole(original.Left, target, targetLeft, targetExact);
+                yield return new(original.Left, sourceLeftTags, roles);
+            }
+            if(categories.TryGetValue(original, out var sourceTags)) {
+                var roles = ComplianceReviewRuleRoles.SourceExact | TargetRole(original, target, targetLeft, targetExact);
+                yield return new(original, sourceTags, roles);
+            }
+            if(target is not { } mapped || mapped == original)
+                yield break;
+            if(mapped.Exception is not null && !HasCategoryKey(original, mapped.Left) &&
+                categories.TryGetValue(mapped.Left, out var effectiveLeftTags))
+                yield return new(mapped.Left, effectiveLeftTags, targetLeft);
+            if(!HasCategoryKey(original, mapped) && categories.TryGetValue(mapped, out var effectiveTags))
+                yield return new(mapped, effectiveTags, targetExact);
+        }
+        static ComplianceReviewRuleRoles TargetRole(PolicyTerm key, PolicyTerm? target,
+            ComplianceReviewRuleRoles left, ComplianceReviewRuleRoles exact) {
+            if(target is not { } term)
+                return ComplianceReviewRuleRoles.None;
+            if(key == term)
+                return exact;
+            return term.Exception is not null && key == term.Left ? left : ComplianceReviewRuleRoles.None;
+        }
+        static bool HasCategoryKey(PolicyTerm term, PolicyTerm key) {
+            return key == term || (term.Exception is not null && key == term.Left);
         }
         internal void ValidateDecisions(PolicyProfile profile, string field, PolicyChecks checks) {
             if(aliases.Count == 0)
@@ -115,7 +157,8 @@ namespace Spdx.Compliance {
         void ValidatePairs(PolicyProfile profile, FrozenSet<PolicyTerm> configuredPairs, string field, PolicyChecks checks) {
             foreach(var pair in configuredPairs) {
                 checks.Visit();
-                if(Rewrite(pair).Replacement is { } effective)
+                var rewrite = Rewrite(pair);
+                if(rewrite.RuleTarget is not null && rewrite.Effective is { } effective)
                     RejectContradiction(profile, pair, effective, field);
             }
         }
@@ -124,12 +167,15 @@ namespace Spdx.Compliance {
                 throw CompliancePolicy.Invalid($"Conflicting decisions for termAliases mapping '{source.Text}' to '{target.Text}' in {field}.");
         }
     }
-    readonly record struct TermRewrite(PolicyTerm Original, PolicyTerm? RuleTarget, PolicyTerm? Replacement) {
+    readonly record struct PolicyCategoryRule(PolicyTerm Key, ImmutableArray<string> Tags, ComplianceReviewRuleRoles Roles) {
+        internal bool IsExact => (Roles & (ComplianceReviewRuleRoles.SourceExact | ComplianceReviewRuleRoles.EffectiveExact)) != 0;
+    }
+    readonly record struct TermRewrite(PolicyTerm Original, PolicyTerm? RuleTarget, PolicyTerm? Effective) {
         internal ComplianceTermAlias? Evidence() {
             if(RuleTarget is not { } target)
                 return null;
             SpdxLicenseRegistry.Default.TryGetLicense(Original.BaseId, out var entry);
-            return new(Original.Text, Original.License, target.Text, Replacement?.Text, entry!.IsDeprecated);
+            return new(Original.Text, Original.License, target.Text, Effective?.Text, entry!.IsDeprecated);
         }
         internal IEnumerable<(string Term, bool OnOriginalLeft)> PresenceTerms() {
             // Keep the original base and plus order used by schema 1. Deduplicate after adding the mapped forms.
@@ -138,8 +184,9 @@ namespace Spdx.Compliance {
                 yield return (Original.License, true);
             if(Original.Exception is not null)
                 yield return (Original.Text, false);
-            if((Replacement ?? RuleTarget) is not { } target)
+            if(RuleTarget is not { } mapped)
                 yield break;
+            var target = Effective ?? mapped;
             if(target.BaseId != Original.BaseId && target.BaseId != Original.License)
                 yield return (target.BaseId, false);
             if(target.BaseId != target.License && target.License != Original.License)
