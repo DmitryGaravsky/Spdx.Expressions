@@ -200,7 +200,7 @@ namespace Spdx.Compliance {
                 }
                 var profile = policy.Rules.GetProfile(context.Profile);
                 return profile is null ? ComplianceEngine.UnconfiguredProfile(context) :
-                    ComplianceEngine.EvaluateTerm(policy, profile, context, term, token) with { AliasTarget = license };
+                    ComplianceEngine.EvaluateTerm(profile, context, rewrite, token) with { AliasTarget = license };
             }
             if(rule.Owner is not { } expected)
                 return new(Review, OwnershipUnconfirmed);

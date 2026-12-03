@@ -22,9 +22,11 @@ embedded catalogue is v3.29.0. These versions are independent of the package ver
 Source: [DmitryGaravsky/Spdx.Expressions](https://github.com/DmitryGaravsky/Spdx.Expressions).
 
 For component-level distribution policy and CycloneDX 1.6 analysis, see the separate
-[Spdx.Compliance 0.2.0 package](docs/compliance.md). It can replay recorded choices
+[Spdx.Compliance 0.3.0 package](docs/compliance.md). It can replay recorded choices
 at their original license fields, retain presence bans and other blockers, and
-aggregate effective decisions and actions with their source coordinates.
+aggregate effective decisions and actions with their source coordinates. Its
+[residual review query](docs/compliance.md#report-residual-review-concerns) reports
+classified source occurrences after choice binding and local route pruning.
 
 Spdx.Expressions 1.2.0 adds typed parser limit evidence and lets callers recheck
 an existing syntax tree against tighter budgets. The machine-readable

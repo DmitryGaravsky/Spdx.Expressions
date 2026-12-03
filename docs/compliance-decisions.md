@@ -1,6 +1,6 @@
 # Stable decision semantics
 
-Contract revision 1 applies to ordinary license evaluations in Spdx.Compliance 0.1.0 and 0.2.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
+Contract revision 1 applies to ordinary license evaluations in Spdx.Compliance 0.1.0 through 0.3.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
 
 Starting with 0.2.0, `EvaluateParsed` applies these rules to an admitted original syntax
 tree. `OrSelectionSet.ApplySelections` uses the same validation for exact selection
@@ -200,9 +200,54 @@ can still bind valid structural choices and summarize structural routes. The all
 scope is empty. The projection uses the same expression ceilings and computes the
 sets over the tree without enumerating combinations of independent choices.
 
+## Residual review semantics
+
+`GetReviewConcerns` in 0.3.0 is a separate, optional projection for one
+admitted declaration. The [review API](compliance.md#report-residual-review-concerns)
+describes the options, result and source coordinates. Existing category results keep
+their route scope and comparison rules.
+
+| Applicable fact | Effect on review |
+| --- | --- |
+| The evaluation reached a native limit | Return `Incomplete` and retain known native issues, including a profile or binding issue if applicable. |
+| The declaration is missing, empty, a sentinel or invalid, the profile is unavailable, or a binding was rejected | Return `Unavailable` with the applicable issues and available native findings. Preserve blockers even if a stronger denial governs the decision. |
+| A review budget is exceeded | Return `Incomplete` with the query limit and observed lower bound. |
+| The projection completes | Return all admitted atomic occurrences and OR evidence, with zero or more groups. Unresolved operands, pending evidence, alias conflicts and denials can occur in a complete result. |
+
+After admission, accepted choices discard unselected branches. Every locally
+`Available` subtree drops out of the residual group fold, including an OR under an
+unavailable AND or a locally available expression under a global ban.
+`RequiresEvidence` still contributes. Discarded and covered occurrences retain
+their evidence and the reason for omission. A global presence ban still governs
+the original decision, even if review groups are empty. Preference rankings apply
+to the recommendation query.
+
+Parentheses pass the remaining categories through. AND collects each child's
+categories and carries any mixed descendant to its enclosing OR. A mixed child
+of AND leaves its mandatory siblings independent until a contributing open OR
+encloses them. At each such OR, compare the nonempty residual category sets of
+its direct branches after comparison exclusions. A proper subset differs. If two
+sets differ or a contributing descendant is mixed, attribute all surviving
+tagged occurrences under the OR to the outermost governing mixed choice. Retain
+the direct and inherited causes on individual choices. Comparison ignores empty sets
+and uses only configured category tags.
+
+The default group precedence is mixed, then exception, then category. A WITH
+occurrence counts once, with its native explanatory child evidence attached.
+A pair can inherit tags from its left operand even when no exact pair rule exists.
+Exception groups require a pair that survived local pruning and carries tags.
+An alias that introduces a pair can contribute to exception review.
+If the alias target and source both supply an exception, even the same one,
+the rewrite conflicts and the effective identity is absent. This still holds
+when an exact denial masks the conflict in the native finding. Review can include
+the rejected target's exact and left-operand category rules, with separate roles.
+Use the canonical source pair for display and retain the target as evidence.
+The original evaluation still supplies the decision, obligations and replay evidence.
+
 ## Comparing and evaluating a conclusion
 
-The combined decision contract below applies to `EvaluateConclusion` in 0.2.0.
+The combined decision contract below was introduced for `EvaluateConclusion` in 0.2.0
+and applies in 0.3.0.
 Each input must be a successful parse. Field-less and malformed inputs can be
 handled through the ordinary field API. The combined operation checks each
 input against the policy's parser ceilings before traversing it.

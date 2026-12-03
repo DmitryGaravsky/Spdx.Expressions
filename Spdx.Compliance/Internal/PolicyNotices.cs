@@ -30,8 +30,7 @@ namespace Spdx.Compliance {
                 foreach(string? item in covered) {
                     var configured = PolicyTerm.Read(item, field + ".terms", token);
                     var rewrite = terms.Rewrite(configured);
-                    var effective = rewrite.RuleTarget is null ? configured : rewrite.Replacement;
-                    if(effective is not { } exact || RequiresDeprecationReview(exact))
+                    if(rewrite.Effective is not { } exact || RequiresDeprecationReview(exact))
                         throw CompliancePolicy.Invalid($"{field} has an unusable effective term for '{configured.Text}'.");
                     if(!unique.Add((exact, file)))
                         throw CompliancePolicy.Invalid($"Duplicate notice requirement for '{exact.Text}' at '{file}' in {field}.");

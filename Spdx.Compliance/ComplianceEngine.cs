@@ -28,11 +28,16 @@ namespace Spdx.Compliance {
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public static ComplianceEvaluation EvaluateParsed(SpdxParsedExpression expression, CompliancePolicy policy,
             ComplianceContext? context = null, CancellationToken cancellationToken = default) {
+            return EvaluateParsedExpression(expression, policy, context, cancellationToken, out _);
+        }
+        static ComplianceEvaluation EvaluateParsedExpression(SpdxParsedExpression expression, CompliancePolicy policy,
+            ComplianceContext? context, CancellationToken cancellationToken, out bool profileConfigured) {
             ArgumentNullException.ThrowIfNull(expression);
             ArgumentNullException.ThrowIfNull(policy);
             cancellationToken.ThrowIfCancellationRequested();
             context ??= new();
-            if(!TryProfile(policy, context, out var prohibited) && prohibited.IsEmpty)
+            profileConfigured = TryProfile(policy, context, out var prohibited);
+            if(!profileConfigured && prohibited.IsEmpty)
                 return Result(policy, context, expression.SourceText, UnconfiguredProfile(context));
             var exceeded = SpdxExpressionParser.CheckLimits(expression, policy.ParseOptions, cancellationToken);
             if(exceeded is not null)
@@ -113,15 +118,15 @@ namespace Spdx.Compliance {
             var evaluation = new ComplianceEvaluation(policy.Identity, context.Profile, text, finding, complete);
             return evaluation.WithProjection(finding, effective);
         }
-        internal static ComplianceFinding EvaluateTerm(CompliancePolicy policy, PolicyProfile profile, ComplianceContext context,
-            PolicyTerm term, CancellationToken token) {
-            var rewrite = policy.Rules.Terms.Rewrite(term);
+        internal static ComplianceFinding EvaluateTerm(PolicyProfile profile, ComplianceContext context,
+            TermRewrite rewrite, CancellationToken token) {
+            var term = rewrite.Original;
             if(rewrite.RuleTarget is null)
                 return EvaluateExact(profile, context.Delivery, term, token);
             ComplianceFinding finding;
             if(profile.TryDecision(term, out var decision) && decision == Deny)
                 finding = new(Deny, term.Exception is null ? ListedDeny : PairDenied);
-            else if(rewrite.Replacement is { } effective)
+            else if(rewrite.Effective is { } effective)
                 finding = EvaluateExact(profile, context.Delivery, effective, token);
             else
                 finding = new(Review, AliasExceptionConflict);
@@ -226,29 +231,22 @@ namespace Spdx.Compliance {
             foreach(var node in syntax.Root.EnumerateNodes(token)) {
                 if(node == paired)
                     continue;
-                SpdxLicenseExpression license;
-                string? exception = null;
-                if(node is SpdxWithExpression { Operand: SpdxLicenseExpression left } pair) {
+                SpdxExpressionNode originalLeft = node;
+                if(node is SpdxWithExpression { Operand: SpdxLicenseExpression left }) {
                     // This visit includes left-operand bans. The next pre-order visit would count them again.
-                    paired = license = left;
-                    exception = pair.ExceptionIdentifier;
+                    originalLeft = paired = left;
                 }
-                else if(node is SpdxLicenseExpression simple)
-                    license = simple;
-                else
+                else if(node is not SpdxLicenseExpression)
                     continue;
-                if(!PolicyTerm.TryLicense(license, out var term))
+                if(policy.Rules.Terms.RewriteAtom(node) is not { } rewrite)
                     continue;
-                if(exception is not null)
-                    term = term.WithException(exception);
-                var rewrite = policy.Rules.Terms.Rewrite(term);
                 foreach(var (key, onOriginalLeft) in rewrite.PresenceTerms()) {
                     if(!prohibited.Contains(key))
                         continue;
                     var finding = PresenceFinding(rewrite, key, prohibited.Global.Contains(key));
                     if(node is SpdxWithExpression with && !onOriginalLeft)
                         finding = finding with { LicenseSpan = with.Operand.Span, ExceptionSpan = with.ExceptionSpan };
-                    yield return (OnNode(finding, onOriginalLeft ? license : node, syntax.SourceText), key);
+                    yield return (OnNode(finding, onOriginalLeft ? originalLeft : node, syntax.SourceText), key);
                 }
             }
         }
@@ -261,8 +259,8 @@ namespace Spdx.Compliance {
         ComplianceFinding Visit(SpdxExpressionNode node, SpdxOrExpression? outer = null) {
             token.ThrowIfCancellationRequested();
             var finding = node switch {
-                SpdxLicenseExpression license => PolicyTerm.TryLicense(license, out var term)
-                    ? ComplianceEngine.EvaluateTerm(policy, profile, context, term, token) : new(Review, UnknownId),
+                SpdxLicenseExpression license => policy.Rules.Terms.RewriteAtom(license) is { } rewrite
+                    ? ComplianceEngine.EvaluateTerm(profile, context, rewrite, token) : new(Review, UnknownId),
                 SpdxReferenceExpression reference => Reference(reference),
                 SpdxWithExpression pair => Pair(pair),
                 SpdxGroupExpression group => Group(group, outer),
@@ -287,8 +285,8 @@ namespace Spdx.Compliance {
         }
         ComplianceFinding Pair(SpdxWithExpression pair) {
             var result = new ComplianceFinding(Review, PairUnlisted);
-            if(pair.Operand is SpdxLicenseExpression license && PolicyTerm.TryLicense(license, out var term))
-                result = ComplianceEngine.EvaluateTerm(policy, profile, context, term.WithException(pair.ExceptionIdentifier), token);
+            if(policy.Rules.Terms.RewriteAtom(pair) is { } rewrite)
+                result = ComplianceEngine.EvaluateTerm(profile, context, rewrite, token);
             if(pair.Operand is SpdxReferenceExpression reference)
                 result = result with { Children = [Visit(reference)] };
             return result with { LicenseSpan = pair.Operand.Span, ExceptionSpan = pair.ExceptionSpan };

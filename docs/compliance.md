@@ -6,10 +6,10 @@ catalogue lookup and reference resolution, and `NuGet.Versioning` for correction
 selectors. All operations work offline. Applications acquire policies, definitions,
 inventories, correction catalogs and SBOMs at their own I/O boundary.
 
-Install the [NuGet package](https://www.nuget.org/packages/Spdx.Compliance/) in your .NET 10 project:
+Install the [Spdx.Compliance 0.3.0 package](https://www.nuget.org/packages/Spdx.Compliance/0.3.0) in your .NET 10 project.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.2.0
+dotnet add package Spdx.Compliance --version 0.3.0
 ```
 
 ## Operations
@@ -22,6 +22,7 @@ dotnet add package Spdx.Compliance --version 0.2.0
 | `ComplianceEngine.EvaluateParsed(expression, policy, context, cancellationToken)` | The same policy evaluation using a successful `SpdxParsedExpression` and its original source. |
 | `ComplianceEngine.AnalyzeAlternatives(expression, policy, context, cancellationToken)` or `AnalyzeParsedAlternatives` | Ordinary evaluation and local and overall route availability. Query a verified route or a ranked recommendation for a new choice. |
 | `alternativeAnalysis.GetCategoryAnalysis(options, cancellationToken)` | Original atomic occurrences, category rule matches and possible and required categories in an explicit route scope. |
+| `alternativeAnalysis.GetReviewConcerns(options, cancellationToken)` | Residual concern groups after accepted choices and local availability, with original occurrences, choice provenance and typed gaps. |
 | `selectionSet.ApplySelections(expression, cancellationToken)` | A policy-independent residual view over the original syntax nodes, or null if the batch fails to bind. |
 | `ComplianceEngine.CompareConclusion(declaration, conclusion, registry, selection, cancellationToken)` | Structural relationship, both original sources, exact registry identity and any supplied or inferred replay. |
 | `ComplianceEngine.EvaluateConclusion(declaration, conclusion, policy, context, trustMode, selection, cancellationToken)` | Independent policy evaluations, hypothetical replay, effective decision, source-specific causes and effective actions. |
@@ -594,6 +595,111 @@ effective assessment's decision, completion and actions for that occurrence.
 The [decision contract](compliance-decisions.md#route-availability-and-recommendations)
 describes precedence and cases where the recommendation is absent.
 
+### Report residual review concerns
+
+Version 0.3.0 adds `GetReviewConcerns` to the result of either `AnalyzeAlternatives`
+or `AnalyzeParsedAlternatives`. Existing callers can keep the same policy JSON,
+decision and action handling, choice replay and category queries. For a flat report,
+read `HasOpenChoices`, `Availability`, `GetRecommendation()` and `GetReviewConcerns()`
+independently. The recommendation supplies a license ID only when there is a verified
+single-ID recommendation. The review query uses accepted choices and locally available
+routes under the original policy, profile and evidence.
+
+| Status | How to read the result |
+| --- | --- |
+| `Complete` | `Groups` contains all residual group memberships, and may be empty. `Occurrences` and `Choices` retain the original admitted evidence, including covered, discarded and untagged occurrences. A decision such as `Review` or `Deny` can still have zero groups. Use the evaluation for policy decisions. |
+| `Unavailable` | The declaration or context could not admit the projection. Examine `Issues` for native reasons, findings and diagnostic spans where available. |
+| `Incomplete` | A native evaluation limit or a query budget stopped the projection. Read the original diagnostic through the issue's finding, or read the typed query limit, span when available and observed lower bound. |
+
+Both non-success statuses return empty group, occurrence and choice collections and
+retain the original `Alternatives`. Compare the statuses even when all three
+collections are empty. Cancellation propagates as an exception.
+
+The default group order is mixed alternatives, exception pairs and then ordinal
+category IDs. Empty groups are omitted. Each group contains distinct ordinal display
+terms with occurrences in ascending source order. The same display term can appear
+in different groups with different source occurrences. Spans use zero-based UTF-16
+code units in the original decoded declaration, including the entire WITH clause for
+a pair. A term's `DisplayTerm` uses the canonical effective identity when available
+and the canonical source identity otherwise. `Text` retains original spelling and spacing.
+
+For an inspector, use the flat `Occurrences` and `Choices` collections. Each occurrence
+exposes its native finding, typed source and effective identities, any alias target
+and rewrite outcome, ordinal categories and exact matched rules. Each rule carries
+all of its exact or left-operand roles. An explicit empty rule remains visible.
+`ComplianceReviewTermIdentity` compares by value across occurrences, queries and
+the source, effective and alias target forms. Equality and hashing use operand kind,
+identifier, plus qualifier and exception identifier. Identifiers use ordinal
+comparison, with catalogue casing already applied where known.
+`EnclosingBranch` links to the nearest choice and zero-based operand index. Follow
+each choice's `EnclosingBranch` to continue outward. `GoverningMixedChoice` attributes
+mixed grouping. `AvailableAncestor` supplies the outermost available subtree on the
+retained path for `CoveredByAvailableRoute`. `DiscardedBranch` supplies the outermost
+branch excluded by an accepted selection for `DiscardedBySelection`. Each omission
+pointer is null for all other dispositions. Use `Alternative` and the enclosing
+branch path to inspect local availability and participation independently of omission.
+A choice records its original span, bound index when present,
+contributing operand indexes and direct or inherited mixing. Replay still uses
+validated bindings against the original declaration.
+
+| `ComplianceReviewOptions` member | Default and effect |
+| --- | --- |
+| `GroupMixedAlternatives` | `true`. When false, mixed occurrences can fall through to exception or category grouping. Choice evidence still records mixing. |
+| `GroupExceptionPairs` | `true`. When false, classified pairs outside an emitted mixed group fall through to their categories. Set both switches to false for category-only groups. |
+| `IgnoredComparisonCategories` | Empty. Distinct ordinal IDs are excluded only from OR comparisons. Tags and rule evidence remain intact. |
+| `MaxGroupMemberships` | 65,536 distinct emitted links between groups and occurrences per query. One occurrence can consume several links in category groups. |
+| `MaxCategoryWork` | 1,048,576 units per query for category tag visits during rule collection and branch set operations. This is a separate, implementation-dependent work ceiling. |
+
+Both limits are positive and inclusive. Exceeding either returns `Incomplete` with
+`GroupMembershipLimit` or `CategoryWorkLimit`. Retry with an appropriate higher
+budget on the same analysis if needed. Comparison IDs must be nonempty, unpadded and unique.
+Read the [decision rules](compliance-decisions.md#residual-review-semantics) for the fold,
+local pruning and exception conflicts.
+
+Run the [flat console example](../Spdx.Compliance.Examples/ReviewExample.cs) to print the
+groups and original start-plus-length spans without traversing syntax. The example
+prints each group's kind and adds a JSON-quoted ID for category groups. This keeps
+category IDs such as `Exception` and `MixedAlternatives` distinct from the group kinds
+with the same names. JSON escaping keeps IDs with quotes, backslashes or line breaks
+on one line.
+
+```powershell
+dotnet run --project Spdx.Compliance.Examples -c Release -- --review
+```
+
+```text
+Open choices = True, route = Unavailable, preferred ID = none
+Review = Complete, groups = 2
+  MixedAlternatives
+    GPL-3.0-only: 18+12
+    LGPL-2.1-only: 34+13
+  Category "strong"
+    GPL-3.0-only: 0+12
+Available choice: Available, preferred ID = MIT
+Review = Complete, groups = 0
+Review = Complete, groups = 1
+  Exception
+    GPL-2.0-with-classpath-exception WITH LLVM-exception: 0+52
+  Conflict/AliasExceptionConflict: target = GPL-2.0-only WITH Classpath-exception-2.0
+Group heading collisions
+Review = Complete, groups = 5
+  MixedAlternatives
+    GPL-3.0-only: 1+12
+    LGPL-2.1-only: 17+13
+  Exception
+    GPL-2.0-only WITH Classpath-exception-2.0: 36+32
+  Category "Exception"
+    MPL-2.0: 73+7
+  Category "MixedAlternatives"
+    MPL-2.0: 73+7
+  Category "quoted \u0022id\u0022\\path\nnext"
+    MPL-2.0: 73+7
+Review = Unavailable, groups = 0
+  Evaluation/InvalidSyntax: SPDX_PARSE_UNBALANCED_PARENTHESIS at 7+1
+Review = Incomplete, groups = 0
+  GroupMembershipLimit: limit 2, needed at least 3
+```
+
 ### Inspecting actions and branch conditions
 
 Call `evaluation.GetActionSummary()` for a license field or
@@ -848,6 +954,6 @@ if ($evidence.Verified.Reason -cne 'ChoiceAllowed' -or
 | `EffectivePair` | An audit leaves `SourceConflict`. Adopting the unique OFL choice leaves `NoticeUnverified`, and the aggregate reports one `VerifyNotice` at the original declaration's span. |
 | `Correction` | A marker-free catalog verifies the supplied trusted tuple and version. Omitting that input yields `MissingTrustedIdentity`. |
 
-The isolated PackageReference consumer checks both example modes and the resolved
+The isolated PackageReference consumer checks all three example modes and the resolved
 dependency versions. Release verification uses NuGet.org by default. See
 [Packaging and releases](release.md) for a local feed and distribution references.

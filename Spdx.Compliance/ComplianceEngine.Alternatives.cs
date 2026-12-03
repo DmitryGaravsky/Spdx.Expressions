@@ -16,10 +16,11 @@ namespace Spdx.Compliance {
             cancellationToken.ThrowIfCancellationRequested();
             context ??= new();
             SpdxParsedExpression? syntax = null;
-            var evaluation = TryProfile(policy, context, out var prohibited) || !prohibited.IsEmpty
+            bool profileConfigured = TryProfile(policy, context, out var prohibited);
+            var evaluation = profileConfigured || !prohibited.IsEmpty
                 ? EvaluateField(expression, policy, context, prohibited, false, cancellationToken, out syntax)
                 : Result(policy, context, expression, UnconfiguredProfile(context));
-            return new(evaluation, syntax, policy, context, cancellationToken);
+            return new(evaluation, syntax, policy, context, profileConfigured, cancellationToken);
         }
         /// <summary>Evaluates an original parsed expression and analyzes its available routes without reparsing.</summary>
         /// <remarks>Uses the same admission, selection and policy rules as <see cref="EvaluateParsed"/>.
@@ -30,8 +31,8 @@ namespace Spdx.Compliance {
         public static ComplianceAlternativeAnalysis AnalyzeParsedAlternatives(SpdxParsedExpression expression, CompliancePolicy policy,
             ComplianceContext? context = null, CancellationToken cancellationToken = default) {
             context ??= new();
-            var evaluation = EvaluateParsed(expression, policy, context, cancellationToken);
-            return new(evaluation, expression, policy, context, cancellationToken);
+            var evaluation = EvaluateParsedExpression(expression, policy, context, cancellationToken, out bool profileConfigured);
+            return new(evaluation, expression, policy, context, profileConfigured, cancellationToken);
         }
     }
 }
