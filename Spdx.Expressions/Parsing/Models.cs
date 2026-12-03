@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Text.Json.Serialization;
 using System.Threading;
 using Spdx.Expressions.Internal;
 
@@ -65,11 +66,13 @@ namespace Spdx.Expressions {
     }
     /// <summary>A stable diagnostic code and source range with a human-readable English message.</summary>
     public sealed class SpdxDiagnostic {
-        internal SpdxDiagnostic(string code, SpdxDiagnosticSeverity severity, SpdxSourceSpan span, string message) {
+        internal SpdxDiagnostic(string code, SpdxDiagnosticSeverity severity, SpdxSourceSpan span, string message,
+            SpdxParseLimitExceeded? limit = null) {
             Code = code;
             Severity = severity;
             Span = span;
             Message = message;
+            Limit = limit;
         }
         /// <summary>Gets the stable machine-readable code.</summary>
         public string Code { get; }
@@ -79,6 +82,10 @@ namespace Spdx.Expressions {
         public SpdxSourceSpan Span { get; }
         /// <summary>Gets explanatory text, which is not a machine contract.</summary>
         public string Message { get; }
+        /// <summary>Gets the exceeded parser budget for SPDX_PARSE_LIMIT_EXCEEDED, or null for other diagnostics.</summary>
+        /// <remarks>Serialize this property explicitly to include the details in System.Text.Json output.</remarks>
+        [JsonIgnore]
+        public SpdxParseLimitExceeded? Limit { get; }
     }
     /// <summary>Inclusive parser budgets. No maximum-sized buffers are allocated from these settings.</summary>
     public sealed class SpdxParseOptions {
@@ -123,10 +130,12 @@ namespace Spdx.Expressions {
     }
     /// <summary>An immutable expression retaining the caller's original string and explicit groups.</summary>
     public sealed class SpdxParsedExpression {
-        internal SpdxParsedExpression(string text, SpdxExpressionNode root) {
+        internal SpdxParsedExpression(string text, SpdxExpressionNode root, SpdxExpressionParser.Measurements measurements) {
             SourceText = text;
             Root = root;
+            Measurements = measurements;
         }
+        internal SpdxExpressionParser.Measurements Measurements { get; }
         /// <summary>Gets the original string verbatim.</summary>
         public string SourceText { get; }
         /// <summary>Gets the root; its span excludes outer whitespace.</summary>

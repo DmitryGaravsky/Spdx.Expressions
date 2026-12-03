@@ -13,18 +13,49 @@ namespace Spdx.Compliance {
         const string FormatMessage = "Expected a CycloneDX JSON 1.6 document.";
         /// <summary>Analyzes a stream from its current position and leaves it open. Per-occurrence context
         /// replaces the default context when the supplied callback returns a value for that occurrence.
-        /// OR selection sets belong in the per-occurrence context.</summary>
-        /// <exception cref="ArgumentException">The shared context contains an OR selection set.</exception>
+        /// With verification enabled, supply choices for recorded conclusions through <see cref="AnalyzeDetailed"/>.
+        /// Legacy context choices retain their primary-field target. Use <see cref="ComplianceEvaluation.SourceKey"/>
+        /// to locate the original decoded string for the result's finding tree.</summary>
+        /// <exception cref="ArgumentException">The shared context contains an OR selection set, or verification is enabled and it contains a legacy branch.</exception>
         /// <exception cref="IOException">The input stream could not be read.</exception>
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public static CycloneDxReport Analyze(Stream document, CompliancePolicy policy, ComplianceContext? context = null,
             ComplianceLimits? limits = null, Func<ComponentOccurrence, ComplianceContext?>? contextForComponent = null,
             CancellationToken cancellationToken = default) {
+            return AnalyzeCore(document, policy, context, limits, contextForComponent, null, null, null, cancellationToken);
+        }
+        /// <summary>Analyzes CycloneDX while retaining each occurrence's source coordinates, coverage and conclusion evidence.
+        /// Analysis options override the policy preset. Occurrence options override the analysis settings independently.</summary>
+        /// <remarks>The input remains open. Use a source-bound replay request to select an observed declaration.
+        /// Legacy per-occurrence context choices always target the primary field. Assign <see cref="ComplianceContext.Document"/>
+        /// to assert the common reference scope of fields in this occurrence.</remarks>
+        /// <exception cref="ArgumentException">The shared context contains a choice.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">An option or limit is unsupported.</exception>
+        /// <exception cref="IOException">The input stream could not be read.</exception>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+        public static CycloneDxDetailedReport AnalyzeDetailed(Stream document, CompliancePolicy policy,
+            CycloneDxEvidenceOptions? options = null, ComplianceContext? context = null, ComplianceLimits? limits = null,
+            Func<ComponentOccurrence, ComplianceContext?>? contextForComponent = null,
+            Func<ComponentOccurrence, CycloneDxOccurrenceOptions?>? optionsForComponent = null,
+            CancellationToken cancellationToken = default) {
+            var evidence = ImmutableArray.CreateBuilder<CycloneDxComponentEvidence>();
+            var report = AnalyzeCore(document, policy, context, limits, contextForComponent, options, optionsForComponent,
+                evidence, cancellationToken);
+            return new(report, evidence.ToImmutable());
+        }
+        static CycloneDxReport AnalyzeCore(Stream document, CompliancePolicy policy, ComplianceContext? context, ComplianceLimits? limits,
+            Func<ComponentOccurrence, ComplianceContext?>? contextForComponent, CycloneDxEvidenceOptions? options,
+            Func<ComponentOccurrence, CycloneDxOccurrenceOptions?>? optionsForComponent,
+            ImmutableArray<CycloneDxComponentEvidence>.Builder? evidence, CancellationToken cancellationToken) {
             ArgumentNullException.ThrowIfNull(policy);
             if(context?.OrSelections is not null)
                 throw new ArgumentException("Supply OR selection sets through the per-component context callback.", nameof(context));
+            if(context?.SelectedBranch is not null && (evidence is not null || policy.VerifyConclusions))
+                throw new ArgumentException("Supply legacy branch choices through the per-component context callback.", nameof(context));
             limits ??= new();
             limits.Validate();
+            var mode = policy.VerifyConclusions ? CycloneDxConclusionMode.AcceptUniqueSelection : CycloneDxConclusionMode.Legacy;
+            var interpretation = new CycloneDxInterpretation(mode, policy.VerifyConclusions).With(options);
             JsonDocument json;
             try {
                 var bytes = Input.Read(document, limits.MaxInputBytes, cancellationToken);
@@ -43,7 +74,9 @@ namespace Spdx.Compliance {
                 var root = json.RootElement;
                 if(root.Text("bomFormat") != "CycloneDX" || root.Text("specVersion") != "1.6")
                     return Failure(policy, CycloneDxIssueCode.UnsupportedDocument, FormatMessage);
-                var traversal = new ComponentTraversal(policy, context ?? new(), limits.MaxFindings, contextForComponent, cancellationToken);
+                var budget = new CycloneDxEvidenceBudget(limits);
+                var traversal = new ComponentTraversal(policy, context ?? new(), limits.MaxFindings, contextForComponent,
+                    interpretation, optionsForComponent, evidence, budget, cancellationToken);
                 return traversal.Run(root);
             }
         }
@@ -52,7 +85,9 @@ namespace Spdx.Compliance {
         }
     }
     sealed class ComponentTraversal(CompliancePolicy policy, ComplianceContext fallback, int maximum,
-        Func<ComponentOccurrence, ComplianceContext?>? contextForComponent, CancellationToken token) {
+        Func<ComponentOccurrence, ComplianceContext?>? contextForComponent, CycloneDxInterpretation defaults,
+        Func<ComponentOccurrence, CycloneDxOccurrenceOptions?>? optionsForComponent,
+        ImmutableArray<CycloneDxComponentEvidence>.Builder? evidence, CycloneDxEvidenceBudget budget, CancellationToken token) {
         const string ExpectedObject = "Expected a JSON object at this location.";
         const string ExpectedTools = "Expected an object containing tool components or a legacy array of tool records.";
         const string ExpectedArray = "Expected an array of component objects.";
@@ -110,7 +145,21 @@ namespace Spdx.Compliance {
                 node.Text("version"), node.Text("type"), node.Text("purl"));
             var context = contextForComponent?.Invoke(occurrence) ?? fallback;
             token.ThrowIfCancellationRequested();
-            var result = ComponentLicenses.Evaluate(node, occurrence, policy, context, token);
+            var options = optionsForComponent?.Invoke(occurrence);
+            token.ThrowIfCancellationRequested();
+            if(options?.CorrectionArtifactKind is { } kind)
+                ArgumentException.ThrowIfNullOrWhiteSpace(kind, nameof(options));
+            else if(options?.CorrectionSubject is not null)
+                throw new ArgumentException("Supply the declared correction artifact kind with a trusted subject.", nameof(options));
+            var interpretation = defaults.With(options?.Evidence);
+            ComponentCompliance result;
+            if(evidence is null && interpretation is { Mode: CycloneDxConclusionMode.Legacy, AllPresence: false })
+                result = ComponentLicenses.Evaluate(node, occurrence, policy, context, token);
+            else {
+                var analysis = new ComponentLicenses.EvidenceEvaluation(occurrence, policy, context, interpretation,
+                    options?.Selection, budget, token);
+                result = analysis.Run(node, evidence, options);
+            }
             findings.Add(result);
             complete &= result.Evaluation.IsComplete;
             if(role == ComponentRole.Tool)

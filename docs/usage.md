@@ -4,13 +4,13 @@
 
 ## Install from NuGet
 
-The library is available as [Spdx.Expressions on NuGet.org](https://www.nuget.org/packages/Spdx.Expressions/)
-and targets net10.0 only. With the .NET 10 SDK, create a console application and install the package:
+Spdx.Expressions targets net10.0 only. With the .NET 10 SDK, create a console
+application and install the [1.2.0 package](https://www.nuget.org/packages/Spdx.Expressions/1.2.0).
 
 ```powershell
 dotnet new console --name SpdxExample --framework net10.0
 Set-Location SpdxExample
-dotnet add package Spdx.Expressions --source https://api.nuget.org/v3/index.json
+dotnet add package Spdx.Expressions --version 1.2.0 --source https://api.nuget.org/v3/index.json
 ```
 
 Replace Program.cs with the [quick-start code](../README.md#get-started), then run:
@@ -24,7 +24,8 @@ Package restore requires access to NuGet.org. Library execution is offline.
 The quick start also works with 0.1.0. The catalogue loading, traversal and canonical
 casing examples require version 1.0.0 or later. The field reader, catalogue display
 metadata and document-scoped reference lookup require 1.1.0 or later. To try the
-working copy before publication, use a verified [local package](#use-a-local-package).
+working copy, use a verified [local package](#use-a-local-package). Typed parse limits
+and rechecking a parsed expression require 1.2.0 or later.
 See the [compatibility policy](compatibility.md) for the 1.x guarantees.
 
 ## Run the examples
@@ -38,6 +39,7 @@ dotnet run --project Spdx.Expressions.Examples -- inspect-license-field
 dotnet run --project Spdx.Expressions.Examples -- license-field
 dotnet run --project Spdx.Expressions.Examples -- resolve-references
 dotnet run --project Spdx.Expressions.Examples -- diagnostic-report
+dotnet run --project Spdx.Expressions.Examples -- recheck-limit
 ```
 
 Replace the final argument with any scenario name below. Omitting it runs `quick-start`.
@@ -55,7 +57,7 @@ From the checkout root, use PowerShell 7 to give each local build its own prerel
 version. NuGet can then distinguish it from earlier builds already in the package cache.
 
 ```powershell
-$localVersion = '1.1.1-local-' + [Guid]::NewGuid().ToString('N')
+$localVersion = '1.2.0-local-' + [Guid]::NewGuid().ToString('N')
 $output = Join-Path 'artifacts/verification' $localVersion
 ./eng/verify.ps1 -Version $localVersion -OutputDirectory $output
 $run = Get-Content (Join-Path $output 'run.json') -Raw | ConvertFrom-Json
@@ -541,6 +543,38 @@ Expected output:
 Parse: LimitExceeded
 Expression available: False
 SPDX_PARSE_LIMIT_EXCEEDED
+```
+
+## Recheck a parsed expression against tighter budgets
+
+Scenario `recheck-limit` requires Spdx.Expressions 1.2.0. The successful parse
+retains the original source and its measurements. `CheckLimits` can reject it under
+a tighter token ceiling without reparsing. When every ceiling is satisfied the method
+returns null. Project the typed evidence explicitly for JSON output.
+
+<!-- example: recheck-limit -->
+```csharp
+using System;
+using Spdx.Expressions;
+
+var parsed = SpdxExpressionParser.Parse(" MIT OR ISC ").Expression!;
+var diagnostic = SpdxExpressionParser.CheckLimits(parsed, new() { MaxTokens = 2 })!;
+var limit = diagnostic.Limit!;
+Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
+    diagnostic.Code,
+    Kind = limit.Kind.ToString(),
+    limit.Limit,
+    limit.Observed,
+    Measurement = limit.Measurement.ToString(),
+    limit.Span.Start,
+    limit.Span.Length
+}));
+```
+
+Expected output:
+
+```text
+{"Code":"SPDX_PARSE_LIMIT_EXCEEDED","Kind":"Tokens","Limit":2,"Observed":3,"Measurement":"Exact","Start":1,"Length":10}
 ```
 
 ## Handle cancellation separately

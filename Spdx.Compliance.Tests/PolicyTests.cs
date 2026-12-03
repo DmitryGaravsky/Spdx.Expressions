@@ -19,7 +19,7 @@ namespace Spdx.Compliance.Tests {
               "license":{"id":"MIT","url":"https://example.invalid/license"}},
              {"id":"other-kind","artifactKind":"vsix-host-assembly"}]
             """;
-        [TestCase("""{"schemaVersion":2,"id":"x"}""")]
+        [TestCase("""{"schemaVersion":3,"id":"x"}""")]
         [TestCase("""{"schemaVersion":1,"id":"x","allow":["MIT","mit"]}""")]
         [TestCase("""{"schemaVersion":1,"id":"x","allow":["MIT"],"deny":["mit"]}""")]
         [TestCase("""{"schemaVersion":1,"id":"x","deny":["Not-A-Listed-Id"]}""")]

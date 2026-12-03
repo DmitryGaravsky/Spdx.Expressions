@@ -77,7 +77,7 @@ span arithmetic avoid unchecked growth beyond accepted input ranges.
 | MaxInputLength | 65,536 | UTF-16 units including whitespace, checked before scanning |
 | MaxIdentifierLength | 256 | Each ID/reference component, excluding prefixes and plus |
 | MaxTokens | 16,384 | ID/reference, operator, plus or parenthesis; no whitespace/EOF |
-| MaxNodes | 8,192 | Every AST node, including groups and flattened operator nodes |
+| MaxNodes | 8,192 | Every AST node, including groups and flattened operator nodes. WITH adds a node around its operand and stores its exception as a field. |
 | MaxParenthesisDepth | 64 | Concurrent open parentheses |
 | MaxDiagnostics (validation) | 128 | Stored messages only; minimum one |
 
@@ -87,12 +87,27 @@ cancellation. Configured maxima do not cause eager maximum-sized allocations.
 These budgets are engineering controls, not process isolation, a wall-clock guarantee
 or a completed security audit. Host-level resource controls remain the caller's concern.
 
-Pass `SpdxParseOptions` to Parse and `SpdxValidationOptions` to Validate. Invalid option
-values throw argument exceptions; exceeding a valid parser budget returns `LimitExceeded`. Both formatters can add spaces
-and require a larger input-length budget on reparse. Applying catalogue casing leaves the
-length of each identifier unchanged.
-A requested cancellation throws `OperationCanceledException` without a partial result in
-Parse, Validate, Format and FormatCanonicalCasing. It is distinct from invalid input and budget exhaustion.
+Pass `SpdxParseOptions` to Parse or CheckLimits and `SpdxValidationOptions` to Validate.
+Invalid option values throw argument exceptions. On exhaustion, Parse returns
+`LimitExceeded` with one diagnostic and no AST. Its diagnostic retains the original
+position at which parsing stopped. `Measurement` is `Exact` for the input length or a
+fully scanned identifier, and `LowerBound` for counts and lengths at an early stop.
+For `MaxTokens`, the scanner charges the next token attempt at its first non-whitespace
+code unit before classifying it. For example, parsing `M OR N` with either `MaxTokens = 2`
+or `MaxNodes = 2` fails at `N` with the same code and span. The typed kind identifies the
+budget that stopped parsing.
+
+CheckLimits uses exact measurements and reports the first exceeded budget in this order:
+input length, identifier length, tokens, nodes, parenthesis depth. Input length uses the
+entire input span. Token and node counts use the root span. Identifier length uses the
+first longest identifier or reference component. Depth uses the first opening parenthesis
+at the maximum depth. A fresh parse may stop at a different span or budget. Admission is
+the same for successfully parsed source. See [the API contract](api.md#checking-parser-budgets).
+
+Both formatters can add spaces and require a larger input-length budget on reparse.
+Applying catalogue casing leaves the length of each identifier unchanged. A requested
+cancellation throws `OperationCanceledException` without a partial result in Parse,
+CheckLimits, Validate, Format and FormatCanonicalCasing.
 
 ## Catalogue load diagnostics
 

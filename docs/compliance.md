@@ -9,7 +9,7 @@ inventories, correction catalogs and SBOMs at their own I/O boundary.
 Install the [NuGet package](https://www.nuget.org/packages/Spdx.Compliance/) in your .NET 10 project:
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.1.0
+dotnet add package Spdx.Compliance --version 0.2.0
 ```
 
 ## Operations
@@ -17,8 +17,18 @@ dotnet add package Spdx.Compliance --version 0.1.0
 | Operation | Result |
 | --- | --- |
 | `CompliancePolicy.Load(policyStream, correctionCatalog, limits, cancellationToken)` | Immutable, schema-validated policy. Its identity includes the policy identifier, schema version and SHA-256 of the original bytes, plus the catalog digest when configured. |
-| `ComplianceEngine.Evaluate(expression, policy, context, cancellationToken)` | Original text, profile, policy identity, completion flag, and a `ComplianceFinding` containing the decision, stable reason, original UTF-16 spans and available evidence. |
+| `policy.VerifyCorrection(assertion, subject, cancellationToken)` | Independent verification of a schema 2 subject selector, with catalog provenance, applicability and claim status. |
+| `ComplianceEngine.Evaluate(expression, policy, context, cancellationToken)` | Original text, requested and effective profiles, policy and SPDX registry identities, completion flag and a `ComplianceFinding` with the decision, stable reason, original UTF-16 spans and available evidence. |
+| `ComplianceEngine.EvaluateParsed(expression, policy, context, cancellationToken)` | The same policy evaluation using a successful `SpdxParsedExpression` and its original source. |
+| `ComplianceEngine.AnalyzeAlternatives(expression, policy, context, cancellationToken)` or `AnalyzeParsedAlternatives` | Ordinary evaluation and local and overall route availability. Query a verified route or a ranked recommendation for a new choice. |
+| `alternativeAnalysis.GetCategoryAnalysis(options, cancellationToken)` | Original atomic occurrences, category rule matches and possible and required categories in an explicit route scope. |
+| `selectionSet.ApplySelections(expression, cancellationToken)` | A policy-independent residual view over the original syntax nodes, or null if the batch fails to bind. |
+| `ComplianceEngine.CompareConclusion(declaration, conclusion, registry, selection, cancellationToken)` | Structural relationship, both original sources, exact registry identity and any supplied or inferred replay. |
+| `ComplianceEngine.EvaluateConclusion(declaration, conclusion, policy, context, trustMode, selection, cancellationToken)` | Independent policy evaluations, hypothetical replay, effective decision, source-specific causes and effective actions. |
 | `CycloneDxComplianceAnalyzer.Analyze(document, policy, context, limits, contextForComponent, cancellationToken)` | Immutable per-occurrence findings with JSON Pointer, role, component name/version/type, bom-ref, PURL, raw declaration and observations, evaluation and optional correction check. |
+| `CycloneDxComplianceAnalyzer.AnalyzeDetailed(document, policy, options, context, limits, contextForComponent, optionsForComponent, cancellationToken)` | The report and aligned per-occurrence evidence with original field pointers, comparisons, causes, coverage and action coordinates. |
+| `ComplianceAggregator.Aggregate(occurrences, include, sourceIsComplete, cancellationToken)` | Filtered source-identified evaluations with coverage, policy and outcome groups, and current and contingent actions. |
+| `ComplianceAggregator.AggregateCycloneDx(report, include, cancellationToken)` or `AggregateDetailedCycloneDx` | The same summary over CycloneDX occurrences, retaining their JSON Pointers, roles and document issues. The detailed operation also retains per-field evidence. |
 
 Stream operations start at their current position, accept non-seekable streams and leave
 them open. JSON inputs are UTF-8 with an optional BOM. The BOM is included in the hash.
@@ -35,6 +45,23 @@ An `IsComplete` report indicates that the supported projection was evaluated. It
 contain `Invalid`, `Deny`, `Review`, `Unknown` and `Conditional` findings and does not
 constitute a release approval.
 
+`ComplianceEvaluation.RegistryIdentity` is available on ordinary, parsed and component
+evaluations even without a conclusion comparison. It identifies the embedded SPDX
+licenses and exceptions by version and SHA-256. `CompareConclusion` separately records
+the registry supplied by the caller in `ConclusionComparison.Registry`. When exporting
+ordinary results, project `RegistryIdentity` explicitly. The existing evaluation JSON
+projection keeps its fields.
+
+`EvaluateParsed` applies the configured profile's evaluation rules, including reference
+resolution, presence checks and selections, without reparsing the source. It checks full
+original length including padding, identifier length, tokens, nodes and parenthesis depth
+against the same budgets as `Evaluate`. A limit finding exposes the native
+`SpdxDiagnostic` in `Finding.Diagnostics` or in the child of a selection mismatch.
+Use its `Limit` property for the kind, ceiling, measured value and span. Parsed evaluation
+uses the original parse's exact measurements, so the first reported ceiling or position
+can differ from a fresh parse that stops early. System.Text.Json retains the existing
+diagnostic fields. Serialize the typed limit separately when needed.
+
 CycloneDX projection visits the metadata subject, top-level components and metadata tool
 components in that order, descending through each component's `components` array.
 A descendant of a tool also has the `Tool` role. Identical package coordinates and even
@@ -45,11 +72,12 @@ validation. `JsonElement.ValueKind` distinguishes an absent field (`Undefined`) 
 a literal JSON `null`. Both raw license values remain available after the input stream
 closes. A per-occurrence callback can replace the shared context, for example to supply
 a choice keyed by the JSON Pointer. Pass `OrSelections` through that callback for the
-specific occurrence. The analyzer rejects an OR selection set on the shared context.
+specific occurrence. The analyzer rejects an OR selection set on the shared context and
+requires per-occurrence legacy branches for detailed or verification-enabled analysis.
 
-## Policy JSON version 1
+## Policy JSON versions 1 and 2
 
-`schemaVersion` must be `1` and `id` must identify the policy. All other top-level
+`schemaVersion` must be `1` or `2` and `id` must identify the policy. All other top-level
 properties are optional. Property names are case-sensitive. Unknown properties and
 duplicate keys are rejected. SPDX rule identifiers are canonicalized against the
 embedded SPDX catalogue. Profile names, names of licenses and owners, correction
@@ -60,14 +88,170 @@ for the same canonical term or exact pair are rejected.
 | --- | --- |
 | `allow`, `deny` | Arrays of known simple SPDX IDs. An adjacent `+` is part of an exact rule. |
 | `allowExactPairs`, `denyExactPairs` | Arrays of SPDX `license WITH exception` expressions containing known IDs. |
-| `profiles` | Object mapping profile names to arrays of prohibited license IDs or plus terms. `default` exists with an empty ban list unless explicitly configured. |
+| `profiles` | Object mapping profile names to presence-ban arrays or, in schema 2, flat override objects. Schema 2 presence rules can include exact WITH pairs. |
+| `globalProhibitions` | Schema 2 only. Array of known exact license terms and WITH pairs prohibited anywhere in the scanned input for every profile. |
 | `notice` | One obligation for a nondeprecated license with no simple allow/deny rule. Supply `license`, slash-separated relative `file` and expected `sha256`. |
+| `notices` | Schema 2 only. Array of requirement objects containing `terms`, `file` and `sha256`. A file can cover several exact terms, and each term can require several files. |
 | `referenceApprovals` | Array of objects containing `document`, a local `id` including `LicenseRef-`, and `sha256` of the original UTF-8 definition. Multiple distinct reviewed digests for one document and identifier are permitted. |
 | `namedLicenses` | Array of alias groups. Each has `names` and optionally `owner` or a simple SPDX `license`. A group with only names routes to ownership review. A mapped SPDX term goes through the same policy and presence checks as an expression. |
 | `maxExpressionCharacters` | Positive integer expression length ceiling. The default and maximum are 65,536. |
 | `correctionProperties` | Object with distinct `id` and `source` marker property names in the component's `properties` array. |
-| `correctionCatalog` | Object with expected `sha256` and ordinal `source` label. Requires `correctionProperties` and a caller-opened catalog stream. |
+| `correctionPropertiesByKind` | Schema 2 only. Object mapping non-NuGet artifact kinds to distinct `id` and `source` marker property names. Used for explicitly typed CycloneDX claims. |
+| `correctionCatalog` | Object with expected `sha256` and ordinal `source` label. Requires marker configuration and a caller-opened catalog stream. |
 | `pendingCorrections` | Optional legacy routing entries with `package` (versioned NuGet PURL), `license` and correction `id`. Used only without a pinned catalog. A matching, otherwise unlisted license with one ID and one nonempty source becomes `Conditional / CorrectionUnconfirmed`. |
+| `preferredLicenses` | Schema 2 only. Ordered array of known, nondeprecated SPDX license IDs. Rank zero is first. Omit the property or use an empty array to disable the default ranking. |
+| `verifyConclusions` | Schema 2 only. An optional Boolean. `true` defaults CycloneDX to accepting eligible unique conclusions and checking presence across the occurrence's license evidence. `false` and omission use the original primary-field and observation comparison rules in `Analyze`. |
+| `termAliases` | Schema 2 only. Object mapping a known deprecated license ID or exact plus term to a known exact license term or WITH pair. |
+| `termCategories` | Schema 2 only. Object mapping known exact license terms or WITH pairs to arrays of ordinal category IDs. An empty array records an explicit classification with no tags. |
+
+Use `schemaVersion: 2` to configure preferences, CycloneDX verification, exact term aliases,
+exact WITH presence bans, categories, profile overrides or multiple notices. The policy
+identity records the loaded version and exact bytes.
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "example",
+  "allow": ["Apache-2.0", "MIT"],
+  "preferredLicenses": ["MIT", "Apache-2.0"],
+  "verifyConclusions": true
+}
+```
+
+The loader canonicalizes preference IDs and rejects duplicates after
+canonicalization. The property must be an array when supplied. Explicit
+`null`, non-ID entries, deprecated IDs and use of the property in schema 1
+produce `CompliancePolicyException` with `InvalidPolicy`. A ranking can
+include a denied or notice-backed ID. Eligibility uses the evaluated rules
+and evidence.
+
+`verifyConclusions` must be a Boolean if present. Explicit `null` and any use under
+schema 1 produce `InvalidPolicy`. The setting applies to CycloneDX. In-memory
+`EvaluateConclusion` continues to use its explicit trust mode.
+
+### Migrate a schema 1 policy
+
+The following legacy policy allows MIT, denies distribution under GPL-3.0-only
+and bans the presence of that ID under the `strict` profile.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "distribution",
+  "allow": ["MIT"],
+  "deny": ["GPL-3.0-only"],
+  "profiles": { "strict": ["GPL-3.0-only"] }
+}
+```
+
+Change `schemaVersion` to `2` to use the additive fields. Keep the existing rules
+and profile arrays. A version 1 reader rejects the new schema number. Schema 2
+uses legacy CycloneDX interpretation when `verifyConclusions` is omitted or false.
+This example enables recommendations and verified conclusion handling independently.
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "distribution",
+  "allow": ["MIT"],
+  "deny": ["GPL-3.0-only"],
+  "profiles": { "strict": ["GPL-3.0-only"] },
+  "preferredLicenses": ["MIT"],
+  "verifyConclusions": true
+}
+```
+
+Use `AnalyzeDetailed` in `Audit` mode to inspect inferred replays before enabling
+acceptance. Set `CheckAllEvidencePresence` explicitly for the whole-evidence rule
+you want while evaluating the migration. Both members of an eligible replay pair
+are always checked against applicable presence rules. Schema 1 profile arrays and
+singular `notice` rules can still be used with schema 2. Compare policy results by
+evidence and outcome when migrating because the exact policy bytes change its identity.
+
+For example, the second component in the [JSON example](#inspect-machine-readable-evidence)
+has a concluded MIT at `/components/1/licenses/0/license/id` and the declared
+`MIT OR MIT` at `/components/1/evidence/licenses/0/expression`. If your records
+identify the second MIT as the agreed choice, bind operand index 1 at the original
+OR span (start 0, length 10) to the observed expression pointer and decoded text.
+Use the per-occurrence options callback when migrating a recorded choice. The
+older per-occurrence `ComplianceContext.OrSelections` still targets the primary field.
+
+```csharp
+const string observed = "/components/1/evidence/licenses/0/expression";
+var batch = new OrSelectionSet("MIT OR MIT", [new OrSelection(0, 10, 1)]);
+var selection = new ConclusionSelection(observed, batch);
+var audit = new CycloneDxEvidenceOptions { ConclusionMode = CycloneDxConclusionMode.Audit };
+var report = CycloneDxComplianceAnalyzer.AnalyzeDetailed(document, policy, audit,
+    optionsForComponent: occurrence =>
+        occurrence.Pointer == "/components/1" ? new() { Selection = selection } : null);
+```
+
+In the example, this produces `SuppliedSelection` and `Allow / ChoiceAllowed`
+under the default profile. Persist the original coordinates and apply a binding
+only to the same occurrence. With a different target, stale text or invalid span
+the binding is rejected when disproved. An exhausted budget can leave it unavailable.
+
+### Exact term aliases and categories
+
+The following schema 2 policy uses caller-assigned category IDs.
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "reviewed-migrations",
+  "allow": ["MIT", "GPL-2.0-or-later"],
+  "allowExactPairs": ["GPL-2.0-only WITH Classpath-exception-2.0"],
+  "termAliases": {
+    "GPL-2.0+": "GPL-2.0-or-later",
+    "GPL-2.0-with-classpath-exception": "GPL-2.0-only WITH Classpath-exception-2.0"
+  },
+  "termCategories": {
+    "MIT": [],
+    "GPL-2.0-only": ["copyleft"],
+    "GPL-2.0-only WITH Classpath-exception-2.0": ["exception qualifier"],
+    "GPL-2.0-or-later": ["copyleft"]
+  }
+}
+```
+
+Both properties require JSON objects when present. Keys and alias targets use known SPDX
+identifiers, canonicalized in their license and exception roles. Plus is part of the key.
+Groups, compound expressions and license references are invalid rule terms. The loader
+rejects duplicate canonical keys, alias identities, chains, cycles and contradicting exact
+decisions between a source term and its target. Category IDs match ordinally and must be
+nonempty, without outer whitespace or duplicates within a term. The default
+`ComplianceLimits.MaxCategoryMemberships` is 1,024. Each ID-to-term membership and each
+explicitly empty entry counts once. Exceeding the ceiling produces `InputLimit`.
+
+An alias uses the canonical key in the exact policy snapshot and applies once.
+`ComplianceFinding.TermAlias` gives the canonical original term, rule source and
+target, effective term and original license deprecation flag. The finding's text and
+UTF-16 spans use the original declaration. Aliases can migrate deprecated spellings
+through explicit policy review. The effective term is subject to its own policy decision,
+including deprecation, exact WITH authorization or a required notice. The
+[decision rules](compliance-decisions.md#term-rewrites-and-presence) cover denial and stacked
+exceptions. `namedLicenses` remains the separate lookup for human-readable names. Structural
+comparison and OR replay use the original syntax.
+
+```csharp
+var alternatives = ComplianceEngine.AnalyzeAlternatives(
+    "MIT OR GPL-2.0-with-classpath-exception", policy);
+var structural = alternatives.GetCategoryAnalysis();
+var allowed = alternatives.GetCategoryAnalysis(new() {
+    RouteScope = ComplianceCategoryRouteScope.Allowed,
+    IgnoredComparisonCategories = ["exception qualifier"]
+});
+```
+
+The category tree retains groups, nested ORs and every atomic occurrence in source
+order. A WITH occurrence keeps separate matches for its left term and exact pair. Matches
+can come from the original form, effective form or both. An explicit empty classification
+sets `IsClassified`. An unknown ID, a reference or a WITH with only a left-term match
+stays unclassified. The analysis retains inactive occurrences and their matches.
+`IgnoredComparisonCategories` affects `IsMixedChoice` alone. The tree and category sets
+retain all configured tags. See [category route semantics](compliance-decisions.md#category-route-semantics).
+
+### Reference and delivery evidence
 
 Reference evidence uses exact definition bytes and a `ComplianceReferenceEvidence`
 index with available document identities and native `SpdxDocumentBinding` values.
@@ -80,6 +264,89 @@ Completeness is a caller assertion about which paths are known to be absent.
 `PackageOwnership` snapshots an independently confirmed, exact versioned NuGet PURL
 to owner mapping. The component name and version must agree with its PURL before
 ownership evidence applies. A name or prefix in a component never establishes ownership.
+
+### Profile overrides and multiple notices
+
+Schema 1 presence-ban arrays remain valid in schema 2. To migrate a singular notice to
+the plural format, set `schemaVersion` to `2`, remove `notice` and put its license
+in the `terms` array of a requirement in `notices`. The two top-level fields are
+mutually exclusive. This example adds a second required file for OFL-1.1 and applies a
+separate allow list and preference order when evaluating the `distribution` profile.
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "delivery-example",
+  "allow": ["MIT", "Apache-2.0"],
+  "globalProhibitions": ["AGPL-3.0-only"],
+  "profiles": {
+    "strict": ["GPL-3.0-only"],
+    "distribution": {
+      "allow": ["MIT"],
+      "preferredLicenses": ["MIT"]
+    }
+  },
+  "notices": [
+    {
+      "terms": ["OFL-1.1", "MIT"],
+      "file": "licenses/NOTICE",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "terms": ["OFL-1.1"],
+      "file": "licenses/Attributions.txt",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ]
+}
+```
+
+In an override object, `allow`, `deny`, `allowExactPairs`, `denyExactPairs`,
+`preferredLicenses` and `notices` replace their respective base lists in full.
+Omission inherits the top-level setting. An empty array clears it. An explicit
+`notices` list also replaces an inherited singular `notice`. An optional
+`prohibitions` array adds presence rules for this profile alone. An override
+named `default` affects only requests for `default`. Every named profile inherits
+directly from the top-level policy, with its own local presence list. Global
+prohibitions apply even when a profile clears its local rules or the requested
+name is missing from the policy.
+
+The loader checks the base rules and every effective combination before accepting
+the policy. For example, an override that denies an inherited allowed term must
+replace the inherited allow list. It must also remove any inherited requirement
+for that denied term. Rankings can include ineligible IDs. Recommendations use
+the effective profile's ranking unless the caller supplies one for that query.
+The evaluation reports the requested `Profile` and the matched schema 2
+`EffectiveProfile`. Pair the latter with the policy identity to identify the
+effective rules. A missing profile has no effective name and cannot authorize
+distribution. Global prohibitions can still deny a completely parsed source.
+Loading uses `ComplianceLimits.MaxEffectivePolicyChecks` (1,000,000 by default)
+to bound validation across merged profiles.
+
+Each notice entry has a nonempty `terms` array of known exact licenses or WITH
+pairs. The engine resolves policy aliases once and retains both configured and
+effective terms. A notice-backed current simple ID can be allowed once its
+files verify, including when it also appears in `allow`. A plus term or an exact
+WITH pair must have its own effective allow rule. The complete pair and its
+left license have separate requirements. Denied terms cannot have notice
+requirements. The loader rejects duplicate effective term and file combinations
+and conflicting digests for a path within each effective profile.
+`ComplianceLimits.MaxNoticeRequirementsPerTerm` defaults to 64.
+
+Paths are ordinal and case-sensitive, use `/` as the separator and have no
+empty, `.` or `..` segments. SHA-256 text is compared case-insensitively and
+stored in lowercase. Each evaluation checks only the inventory passed in its
+context. Use a separate context and inventory for each delivery. Findings expose
+`NoticeRequirements` in policy order for every evaluated term, including terms
+on inactive alternatives. Each item carries the exact terms, delivery ID,
+path, expected and observed hashes, completeness and its own status. The
+singular rule continues to expose `Notice`.
+
+The action summary groups pending file checks within the evaluation by delivery,
+path and digest. A check with a mandatory source is current. Otherwise it is
+contingent on any of its listed choice paths. `ComplianceAction.NoticeSources`
+retains the original finding, requirement and choice path for every contributing
+occurrence. See the [notice decision and action ordering](compliance-decisions.md#delivery-requirements).
 
 ## Decision and evidence rules
 
@@ -98,8 +365,8 @@ The [stable decision contract](compliance-decisions.md) defines the operator tab
 | `WITH` | Use the complete pair. An unlisted pair requires review, even when the simple license has a rule. |
 | Reference | `Review` when unresolved or resolved without a matching approval, `Allow / ReferenceApproved` for a matching approval. |
 | Notice | `Allow / NoticeVerified` for the expected digest, `Deny / NoticeMismatch` for a different digest, `Deny / NoticeMissing` for absence from a complete inventory, and `Conditional / NoticeUnverified` for unverified absence. |
-| Unknown profile | `Review / ProfileUnconfigured`. |
-| Conflicting observed declaration | Record the first conflicting license text and retain the original evaluation. A conflict normally gives `Review / SourceConflict`, with existing denials and invalid outcomes retained. File-only references remain available in the raw observations. |
+| Unknown profile | An admitted source gives `Review / ProfileUnconfigured` unless a global presence ban denies it. |
+| Conflicting observed declaration | A conflict normally gives `Review / SourceConflict`, with existing denials and invalid outcomes retained. The legacy path records the first conflicting license text. Combined evaluation retains source-specific causes. File-only references remain available in the raw observations. |
 
 An AND evaluates every operand. Among reachable operands, denial takes precedence,
 followed by review, an open condition, and then all operands allowed. An OR with
@@ -112,6 +379,80 @@ on inactive branches. Only the selected route contributes obligations. A presenc
 examines the entire declaration, including WITH operands and unselected branches.
 A bare presence-ban ID also covers that ID with `+`. A detected ban takes precedence
 over a selection result and retains it as a child finding.
+
+### Verifying a conclusion in CycloneDX
+
+The adapter can compare one primary SPDX ID or expression marked `concluded`
+against one substantive observed SPDX ID or expression marked `declared` on
+the same component. Put acknowledgements inside `license` for IDs and next to
+`expression` for expressions. File-only names remain available as observations
+alongside the comparison. Conflicting placement, multiple substantive observations,
+malformed fields and exhausted scans prevent acceptance. Ordinary missing evidence
+retains the primary-field outcome.
+
+Use `AnalyzeDetailed` and supply `CycloneDxEvidenceOptions` to override
+`ConclusionMode` and `CheckAllEvidencePresence` independently. `Legacy`
+uses the original comparison rules. `Audit` exposes a unique hypothetical
+replay and leaves the disagreement open. `AcceptUniqueSelection` permits a
+unique reconstructed choice to count as recorded. Both comparison modes accept
+a valid explicit selection whose residual agrees with the conclusion.
+Both sides of an eligible pair undergo presence checks, including discarded
+alternatives and original and rewritten alias bases. `CheckAllEvidencePresence`
+extends this coverage to unrelated fields. Unspecified values inherit from
+the policy. The occurrence callback can override either value again.
+Preferences apply only to new recommendations.
+
+To replay a choice, return a `CycloneDxOccurrenceOptions` with a
+`ConclusionSelection` from `optionsForComponent`. Use the original expression
+or ID field's exact JSON Pointer and supply the original decoded string and
+OR spans. An eligible pair targets the observed declaration even when a budget
+prevents comparison. A standalone replay targets the primary field. Legacy
+choices from `contextForComponent` always target
+the primary field. Mixing legacy and source-bound choices yields
+`SelectionMismatch`. A selection whose binding cannot be checked within the
+budget leaves an incomplete `LimitExceeded` assessment. A disproved binding
+records `SelectionMismatch` even with incomplete work. The adapter can rule out
+impossible field pointers and invalid batches for admitted fields before the
+remaining observations are available. A possible batch waits until the source's
+role is established. Independently established
+denials keep their precedence in either case. An asserted `ComplianceContext.Document` supplies the common
+reference scope for both fields. Choose the scope using evidence outside the JSON.
+
+For `MIT OR GPL-3.0-only` declared and MIT concluded, the verification preset
+accepts MIT under a profile that allows it. A profile that bans GPL-3.0-only
+presence denies the same occurrence and retains the verified relationship.
+For `MIT AND GPL-3.0-only` declared and MIT concluded under an ordinary GPL deny
+rule, an eligible comparison preserves `Deny / AndDenied` at the observed
+declaration's pointer. `SourceConflict` remains visible and suppresses action
+guidance. The same precedence applies if the conclusion exceeds a budget or if
+a supplied OR choice leaves a mandatory denied operand and the residual still
+conflicts. An ordinary denial in an observation
+outside an eligible pair remains independent of the primary decision.
+The [decision contract](compliance-decisions.md#cyclonedx-evidence-precedence)
+specifies how the adapter reconciles comparison, policy and correction results.
+
+`AnalyzeDetailed` retains each field's raw value and containing entry after
+the stream closes. `EffectiveCause.Pointer` locates the decisive fact, which
+can be a correction claim on the component or a budget cause on a collection.
+For both report APIs and their CycloneDX aggregates, `Evaluation.SourceKey`
+locates the decoded `SourceText` used for finding-tree spans, including trees
+inside correction wrappers. `Evaluation.ActionSourceKey` and the detailed
+`ActionSourcePointer` locate effective action spans when advice is eligible.
+Spans are offsets in decoded UTF-16 strings. The raw `Declaration` always
+contains the primary licenses property.
+
+The combined and detailed paths budget up to 40,000 license array entries and
+2 Mi UTF-16 code units of license text per document by default. Change these ceilings
+with `MaxLicenseEvidenceEntries` and `MaxLicenseEvidenceCharacters`. A source
+that exceeds the remaining text budget is skipped, so shorter later fields
+can still be visited. An exhausted entry budget stops visiting remaining array
+entries. Check `Coverage` for local completion and the first cumulatively
+skipped pointer. Native parser limits appear on each attempted source. The raw
+arrays retain skipped values. A completed scan can contain malformed or ambiguous
+evidence. A document can remain incomplete due to structure or component limits
+even when its retained occurrences were fully evaluated.
+An incomplete occurrence cannot verify a conclusion or offer effective actions.
+For document-wide decisions also inspect `CycloneDxDetailedReport.IsComplete`.
 
 ### Recording OR choices
 
@@ -144,6 +485,115 @@ slice or an attempt to select an inner alternative yields `SelectionMismatch`.
 With an unconfigured profile, a single selection mode receives `ProfileUnconfigured`
 and mixed modes still receive `SelectionMismatch`.
 
+### Applying choices without a policy
+
+Pass the original successfully parsed expression to `selectionSet.ApplySelections`.
+The operation uses the same exact-text and active-route validation as policy evaluation.
+A null result rejects the batch as a whole. A successful `OrSelectionApplication`
+keeps the original expression and exposes its residual root. Each view node's `Original`
+is the original syntax occurrence. Follow its projected `Children` to traverse surviving
+operands. `OpenChoices` lists the original OR nodes still in the residual, including
+nested ORs in open alternatives. To bind a new choice under an open OR, select each
+enclosing OR along its route in the same batch.
+
+`FormatResidual()` uses single spaces around operators and preserves surviving
+parentheses, identifier spelling, plus, exceptions and reference components.
+For example, selecting the first operand of the left OR in
+`(MIT OR GPL-3.0-only) AND (Apache-2.0 OR OFL-1.1)` gives
+`(MIT) AND (Apache-2.0 OR OFL-1.1)`. The remaining OR still has span
+`(27, 21)` in the original source. Add subsequent choices to the batch bound to
+that source. For distribution decisions, evaluate the original parsed expression
+with the batch so presence checks still cover discarded branches.
+
+### Comparing a declaration with a conclusion
+
+Give each successfully parsed field a distinct caller-local key in a
+`ComplianceExpressionSource`. Keys identify occurrences independently of their
+text. Set each source's document identity when it contains references. For
+policy-free comparison pass an explicit `SpdxLicenseRegistry`. Policy evaluation
+uses the embedded registry. The comparison exposes the registry identity and
+both original parses.
+
+```csharp
+var declaration = new ComplianceExpressionSource(
+    "manifest:declared", SpdxExpressionParser.Parse("MIT OR GPL-3.0-only").Expression!);
+var conclusion = new ComplianceExpressionSource(
+    "manifest:concluded", SpdxExpressionParser.Parse("MIT").Expression!);
+var comparison = ComplianceEngine.CompareConclusion(declaration, conclusion, SpdxLicenseRegistry.Default);
+var audit = ComplianceEngine.EvaluateConclusion(declaration, conclusion, policy);
+var adopted = ComplianceEngine.EvaluateConclusion(declaration, conclusion, policy,
+    trustMode: ConclusionTrustMode.AcceptUniqueSelection);
+```
+
+This comparison finds one exact route to MIT. Audit keeps the disagreement under
+review and exposes the hypothetical policy result in `ReplayEvaluation`. Opt in to
+`AcceptUniqueSelection` when the caller's evidence supports interpreting the
+conclusion as the recorded choice. A profile presence ban still checks both
+original expressions, including a branch eliminated by replay.
+
+For an already recorded choice supply a `ConclusionSelection` with the declaration
+key and an `OrSelectionSet` for its exact text. A matching residual verifies the
+choice in either mode, even when some ORs remain open. `Comparison.OriginalMatch`
+describes the full expressions. `Comparison.Relationship` and `Residual` describe
+the supplied or inferred replay. A rejected batch and a supplied empty batch both
+prevent inference. The context batch and outer-OR text shorthand also apply to the
+declaration. Supply a single choice input. Reference scope for each field comes
+from its own source.
+
+See the [comparison and combined decision contract](compliance-decisions.md#comparing-and-evaluating-a-conclusion)
+for precedence, scope and action behavior.
+
+### Analyzing alternatives and replaying a route
+
+Use the alternative analysis on a single prospective declaration. Its
+`Evaluation` is the ordinary decision and action source. The projection's
+`Root` contains the original findings in source order. Each node describes
+its local availability and whether it is active, contingent on an open
+ancestor choice, or discarded by a supplied choice. Check the finding for
+the decision, source span and any remaining obligation.
+
+`Availability` on the analysis applies to the whole declaration, including
+global presence rules. A route is `Available` if recording its choices alone
+would yield Allow. `RequiresEvidence` means a route also has a pending
+condition such as notice verification. `Unavailable` covers an applicable
+blocker or lack of a viable route.
+
+```csharp
+var analysis = ComplianceEngine.AnalyzeAlternatives("Apache-2.0 OR MIT", policy);
+var witness = analysis.GetAllowedRoute();
+var ranked = analysis.GetRecommendation();
+var differentRanking = analysis.GetRecommendation(new ComplianceLicensePreferences(["Apache-2.0", "MIT"]));
+```
+
+`GetAllowedRoute` completes any remaining choices on the first fully
+available route in source order. It retains supplied choices, including
+choices passed with the outer-OR shorthand. The result includes the full
+batch, a residual view in original coordinates, and its complete Allow
+replay. For `(MIT OR GPL-3.0-only) AND (Apache-2.0 OR ISC)` under the example
+policy the residual is `(MIT) AND (Apache-2.0)`. The ordinary evaluation still
+requires two choices until a caller records them.
+
+`GetRecommendation` considers paths through groups and open ORs that
+resolve to one fully allowed, nondeprecated SPDX ID. It preserves AND,
+exact WITH, plus terms and references in the route analysis. Lower rank
+wins and equal-ranked occurrences use the first source occurrence. The
+recommendation includes that occurrence and its entire verified batch.
+A supplied in-memory ranking replaces the policy default for the query
+under either schema. An empty ranking disables recommendations; the
+unranked route query remains available.
+
+Both queries verify any returned batch by replaying the original parse
+under the same profile and evidence. To record a proposed choice, pass
+`route.Selections` as `OrSelections` in your evaluation context for the
+original declaration. Use `EvaluateConclusion` to verify historical choices.
+Each alternative analysis starts from the supplied expression and context.
+Analyzing a raw string from a compound assessment separately may produce a
+local recommendation while the compound assessment is blocked by a source
+conflict, correction failure or incomplete document coverage. Use the
+effective assessment's decision, completion and actions for that occurrence.
+The [decision contract](compliance-decisions.md#route-availability-and-recommendations)
+describes precedence and cases where the recommendation is absent.
+
 ### Inspecting actions and branch conditions
 
 Call `evaluation.GetActionSummary()` for a license field or
@@ -169,13 +619,30 @@ the occurrence's JSON Pointer.
 
 An AND can retain a mandatory action alongside a denied or review-only sibling.
 Other decisions and their evidence stay on the evaluation. Incomplete evaluations,
-rejected batches, global presence bans and unresolved source conflicts suppress
-action guidance. A correction mismatch wrapper retains its earlier findings as
-evidence. An empty summary means the projection has no known step for this evaluation.
+rejected batches, presence bans and unresolved source conflicts suppress
+action guidance. A failed correction suppresses effective advice in detailed
+reports, ordinary schema 2 reports and CycloneDX aggregates, including when a
+denial takes precedence. A correction mismatch wrapper retains its earlier
+findings as evidence. `AreActionsSuppressed` identifies blocked projections.
+When projection is eligible, `ActionFinding`, `ActionSourceText` and
+`ActionSourceKey` identify the tree and coordinates used for advice.
 Inspect `Finding.Decision` and `IsComplete` for the disposition, including
 `Review`, `Deny`, `Invalid` and `Unknown`.
 
-### Correction catalogs
+An evaluation reconstructed with the public constructor and the original
+finding, policy identity, profile, text and completeness retains the same
+projection. A record copy that replaces the finding uses the replacement's
+evidence. Changing the text, policy identity or requested profile without
+re-evaluating suppresses actions and clears the source key for the mismatched
+inputs. Existing finding spans still belong to their original string.
+`EffectiveProfile` is available for the finding's original policy identity
+and requested profile. Public constructors and record copies do not validate
+manually assembled or altered evidence. Obtain new decisions, spans and
+provenance by running the appropriate evaluator on the new inputs. The
+projection travels with the original in-memory finding. Export the source and
+action properties explicitly when a JSON consumer needs them.
+
+## Correction catalogs
 
 The catalog stream contains an array of entries identified by unique `id` and
 `artifactKind`. A `nuget` entry has one `packageId` and `versionRange` or an array
@@ -188,15 +655,116 @@ schema. Entries for other artifact kinds cannot verify a NuGet claim.
 
 The presence of either configured marker triggers a check. Verification requires exactly
 one ID and one expected source, a matching versioned NuGet PURL, the winning selector,
-and one concluded license with the exact expected ID or name and URL. A mismatch changes
-the decision to `Review / CorrectionMismatch` unless a denial or invalid outcome
-already applies. Without a catalog, marked occurrences carry `Unverified` correction
+and one concluded license with the exact expected ID or name and URL. Combined
+evaluation uses `Review / CorrectionMismatch` when a denial, invalid outcome or
+resource limit has no precedence. Without a catalog, marked occurrences carry `Unverified` correction
 evidence and follow ordinary evaluation or an explicit pending route. Unmarked
 occurrences follow ordinary evaluation.
 
 `Verified` establishes that the claim matches the pinned evidence. A component with a
 verified correction can still require review when the corrected license has no
 distribution rule.
+
+### Trusted artifact identity
+
+Schema 2 supports a `subject` selector on catalog entries for artifact kinds other
+than `nuget`. Its keys and string values describe the caller's full exact identity
+tuple for that kind. The following catalog entry also requires a version.
+
+```json
+{
+  "id": "editor-core-license",
+  "artifactKind": "host-assembly",
+  "subject": {
+    "publisher": "Acme",
+    "provider": "Acme.Tools",
+    "evidence": "Editor.Core"
+  },
+  "versionRange": "[1.2.0,2.0.0)",
+  "license": { "id": "MIT", "url": "https://spdx.org/licenses/MIT.html" }
+}
+```
+
+The entire tuple matches ordinally, including its set of keys. Omit
+`versionRange` for identity-only matching. A rule with a range compares the
+independently supplied version using NuGet range semantics, including prerelease
+precedence and endpoint inclusivity. Floating and empty ranges are rejected.
+Overlapping rules produce ambiguity, and a missing or invalid version can leave
+an otherwise matching rule unresolved. Only a uniquely applicable rule can
+verify an assertion. The asserted rule ID, source label and concluded ID or name
+and URL must match exactly.
+
+Call `policy.VerifyCorrection` with a `CorrectionAssertion` and an independently
+established `TrustedCorrectionSubject` for the same occurrence. A schema 2
+catalog containing only non-NuGet rules can be pinned without JSON claim marker
+names. Schema 1 catalogs and catalogs with legacy NuGet selectors still require
+marker configuration. `pendingCorrections` requires `correctionProperties`.
+With `AnalyzeDetailed`, supply `CorrectionArtifactKind` and any `CorrectionSubject`
+through `optionsForComponent`. The declared kind selects its marker names from
+`correctionPropertiesByKind`, falling back to `correctionProperties`. Omitting
+the kind uses the existing NuGet path, where unconfigured marker names mean
+automatic claim extraction is unavailable. An explicit kind with no applicable
+marker configuration records `UnsupportedArtifactKind` and follows the
+correction mismatch rules. A marked claim with a declared kind and
+missing trusted subject returns `MissingTrustedIdentity` for a supported
+selector. An opaque catalog entry without a `subject` selector cannot verify
+through this operation. Kinds without a supported selector contract return
+`UnsupportedArtifactKind` when the claim's ID and source pass provenance checks.
+
+`CatalogSha256` confirms the acquired bytes against the policy pin.
+`SourceMatchesCatalog` compares the asserted source label, `Applicability` and
+`ApplicableRuleId` describe the selector check, and `Status` reports the
+combined claim verification. Archive extraction, publisher authentication,
+provider identity and the mapping of an assembly version to the range contract
+belong to the caller. Supply trusted subject facts from that evidence.
+
+## Aggregate evaluated occurrences
+
+Use `ComplianceAggregator.Aggregate` to combine evaluations with unique ordinal
+source keys. To mix ordinary evaluations and standalone conclusion results,
+project each conclusion with `ToOccurrence`:
+
+```csharp
+var summary = ComplianceAggregator.Aggregate([
+    new ComplianceEvaluationOccurrence("single-field", evaluation),
+    conclusionEvaluation.ToOccurrence("compared-pair")
+]);
+```
+
+The conclusion occurrence uses `EffectiveEvaluation` for its outcome, coverage
+and action coordinates and retains the full result in `Conclusion`, including
+both source trees, the comparison, causes and any replay. The occurrence key
+identifies the sample and the expression source keys locate its findings.
+Copying an occurrence retains its linked evidence while its key and evaluation
+match the original inputs.
+
+For a CycloneDX report, the adapter uses each component's JSON Pointer
+and exposes its structural role. A filter may select both roles and specific
+occurrences. This example includes product files or libraries below the root,
+except for a specific excluded occurrence.
+
+```csharp
+var aggregate = ComplianceAggregator.AggregateDetailedCycloneDx(report, occurrence =>
+    (occurrence.Role is ComponentRole.Component or ComponentRole.Nested) &&
+    (occurrence.Type is "file" or "library") &&
+    occurrence.Pointer != "/components/2");
+```
+
+`Included` and `Excluded` reconcile to the available occurrences. Equal PURLs
+are counted at each occurrence. Set `sourceIsComplete` to false if a general
+input sequence represents a partially enumerated source. For CycloneDX,
+document projection issues leave `TotalOccurrenceCount` unknown. An evaluation
+or evidence budget can make `IsComplete` false while the total remains known.
+Excluding an occurrence leaves its incomplete work and the source report's
+document issues visible.
+
+Within each exact policy and requested/effective profile group, outcome buckets
+combine decision, reason, completeness and role. Action buckets combine kind
+and reason and distinguish current actions from those contingent on open
+choices. Every action retains its occurrence, original finding and applicable
+branch conditions. A shared notice counts once per occurrence and retains all
+paths in its `NoticeSources`. The detailed adapter also retains the original
+field pointer for actions. Coverage, decisions and action counts are independent.
 
 ## Run the example
 
@@ -207,26 +775,79 @@ dotnet run --project Spdx.Compliance.Examples -c Release
 ```
 
 The [example source](../Spdx.Compliance.Examples/Program.cs) loads a synthetic policy and
-catalog, evaluates a legacy outer OR choice and a batch of independent and nested
-choices, evaluates an exact WITH pair and an unresolved reference, and analyzes a
-component with a verified correction. It follows a NOTICE condition from an open
-choice to a verified delivery, shows inactive evidence, and projects separate actions
-for two CycloneDX occurrences with the same declaration.
+catalog, evaluates a legacy outer OR choice, applies and evaluates a batch of
+independent and nested choices on one parsed expression, compares the source-order
+route with a ranked recommendation and a runtime override, audits and adopts a
+conclusion under two profiles, evaluates an exact WITH pair and an unresolved
+reference, and analyzes a component with a verified correction. It also checks
+recorded CycloneDX conclusions under default and strict profiles and replays
+the binding at its source pointer. It follows a NOTICE condition from an open
+choice to a verified delivery and shows inactive evidence. It compares two profiles
+and verifies a delivery containing two required files, one shared by two terms.
+It also projects separate actions for two CycloneDX occurrences with the same declaration.
 
 ```text
 OR without a choice = Conditional
 OR with MIT selected = Allow
+Residual expression = (MIT) AND ((MIT))
 Independent and nested OR choices = Allow
 Exact WITH pair = Allow
 Unresolved reference = ReferenceUnresolved
 Correction = Verified, distribution = Review
+Conclusion audit = SourceConflict, replay = Allow
+Conclusion accepted = Allow, strict = ProhibitedPresence
+SBOM conclusion = Allow
+SBOM strict presence = GPL-3.0-only at /components/0/evidence/licenses/0/expression
+SBOM ambiguous conclusion = AmbiguousSelection
+Source-order route = Apache-2.0, replay = Allow
+Ranked route = MIT, runtime ranking = Apache-2.0
+Historical term = GPL-2.0-with-classpath-exception, effective = GPL-2.0-only WITH Classpath-exception-2.0
+Structural categories = notice, strong-copyleft, required = notice
+Allowed-route categories = notice
 Open NOTICE route = RecordChoice, contingent VerifyNotice
 OFL selected = VerifyNotice
 NOTICE verified = Allow, 0 current actions
 MIT selected = 0 current actions, inactive NoticeUnverified
+Delivery profiles = default/Allow, distribution/Conditional, distribution/Allow
+Delivery actions = 2, shared file sources = 2
 SBOM actions by pointer = VerifyNotice, RecordChoice
 ```
 
-The release check installs the packed library in an isolated consumer and runs this
-example with its dependencies from NuGet.org. See [Packaging and releases](release.md)
-for local preparation and offline dependency sources.
+### Inspect machine-readable evidence
+
+Run the [JSON example](../Spdx.Compliance.Examples/EvidenceExample.cs) from the repository root.
+
+```powershell
+dotnet build Spdx.Compliance.Examples -c Release
+dotnet run --project Spdx.Compliance.Examples -c Release --no-build --no-restore -- --json > evidence.json
+$evidence = Get-Content evidence.json -Raw | ConvertFrom-Json
+if ($evidence.Verified.Reason -cne 'ChoiceAllowed' -or
+    $evidence.Strict.Reason -cne 'ProhibitedPresence' -or
+    $evidence.Ambiguous.Relationship -cne 'AmbiguousSelection' -or
+    $evidence.MandatoryDenial.Decision -cne 'Deny' -or
+    $evidence.Incomplete.IsComplete -ne $false -or
+    $evidence.Aggregate.IsComplete -ne $false -or
+    $evidence.StandaloneRecommendation.CombinedAdviceSuppressed -ne $true -or
+    $evidence.EffectivePair.Action -cne 'VerifyNotice' -or
+    $evidence.Correction.Status -cne 'Verified') {
+    throw 'Unexpected evidence results.'
+}
+```
+
+| JSON member | Expected finding and evidence |
+| --- | --- |
+| `Registry` | SPDX License List `3.29.0` and the two embedded file digests from an ordinary evaluation. |
+| `Verified` | `Allow / ChoiceAllowed` with `InferredSelection`. |
+| `Strict` | `Deny / ProhibitedPresence` for `GPL-3.0-only` at `/components/0/evidence/licenses/0/expression`. |
+| `Ambiguous` | `Review / SourceConflict` with `AmbiguousSelection` for `MIT OR MIT`. |
+| `Supplied` | `Allow / ChoiceAllowed` after supplying the second original OR operand in audit mode. |
+| `MandatoryDenial` | `Deny / AndDenied` at `/components/2/evidence/licenses/0/expression` with a secondary conflict. |
+| `Incomplete` | `Unknown / LimitExceeded` with no comparison or action pointer. |
+| `Aggregate` | One included occurrence and unknown total with incomplete document traversal. |
+| `StandaloneRecommendation` | Prospective analysis of `MIT OR MIT` can suggest the first occurrence. The ambiguous historical assessment still suppresses advice. |
+| `EffectivePair` | An audit leaves `SourceConflict`. Adopting the unique OFL choice leaves `NoticeUnverified`, and the aggregate reports one `VerifyNotice` at the original declaration's span. |
+| `Correction` | A marker-free catalog verifies the supplied trusted tuple and version. Omitting that input yields `MissingTrustedIdentity`. |
+
+The isolated PackageReference consumer checks both example modes and the resolved
+dependency versions. Release verification uses NuGet.org by default. See
+[Packaging and releases](release.md) for a local feed and distribution references.

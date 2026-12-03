@@ -230,6 +230,28 @@ foreach(var (input, code, start, length) in new[] {
 }
 var limit = SpdxExpressionParser.Parse("MIT", new() { MaxInputLength = 2 });
 Check(limit.Status == SpdxParseStatus.LimitExceeded && limit.Expression is null, "Budget failure");
+var source = " M OR N ";
+var tokenBudget = new SpdxParseOptions { MaxTokens = 2 };
+var nativeLimit = SpdxLicenseFieldReader.Read(source, tokenBudget).Diagnostics.Single();
+Check(nativeLimit.Code == "SPDX_PARSE_LIMIT_EXCEEDED" && nativeLimit.Span.Start == 6 && nativeLimit.Span.Length == 1 &&
+    nativeLimit.Limit is { Kind: SpdxParseLimitKind.Tokens, Limit: 2, Observed: 3, Measurement: SpdxParseLimitMeasurement.LowerBound },
+    "Native typed token budget failure");
+var limitExpression = Parse(source);
+var rechecked = SpdxExpressionParser.CheckLimits(limitExpression, tokenBudget);
+Check(rechecked?.Limit is { Kind: SpdxParseLimitKind.Tokens, Limit: 2, Observed: 3, Measurement: SpdxParseLimitMeasurement.Exact } details &&
+    details.Span.Start == 1 && details.Span.Length == 6, "Exact typed recheck of original source");
+Check(SpdxExpressionParser.CheckLimits(limitExpression, new() { MaxTokens = 3 }) is null, "Inclusive recheck passes");
+var paddedReference = Parse("  DocumentRef-X:LicenseRef-local  ");
+var identifierLimit = SpdxExpressionParser.CheckLimits(paddedReference, new() { MaxIdentifierLength = 4 });
+Check(identifierLimit?.Limit is {
+    Kind: SpdxParseLimitKind.IdentifierLength, Limit: 4, Observed: 5,
+    Measurement: SpdxParseLimitMeasurement.Exact, Span: { Start: 27, Length: 5 }
+}, "Reference identifier components are measured independently");
+var diagnosticJson = JsonSerializer.SerializeToElement(nativeLimit);
+Check(diagnosticJson.EnumerateObject().Count() == 4 && !diagnosticJson.TryGetProperty("Limit", out _) &&
+    JsonSerializer.SerializeToElement(nativeLimit.Limit).GetProperty("Observed").GetInt32() == 3, "Stable JSON and explicit typed export");
+var recheckCancellation = new CancellationToken(true);
+Cancelled(() => SpdxExpressionParser.CheckLimits(limitExpression, tokenBudget, recheckCancellation), recheckCancellation);
 Cancelled(() => SpdxExpressionParser.Parse("MIT", cancellationToken: new(true)));
 Cancelled(() => SpdxExpressionValidator.Validate(expression, registry, cancellationToken: new(true)));
 Cancelled(() => SpdxExpressionFormatter.Format(expression, new(true)));

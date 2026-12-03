@@ -28,7 +28,8 @@ namespace Spdx.Compliance {
     /// <param name="Declaration">Original licenses value. Undefined represents absence.</param>
     /// <param name="ObservedLicenses">Original evidence.licenses value. Undefined represents absence.</param>
     /// <param name="Evaluation">Policy evaluation and action projection for this occurrence.</param>
-    /// <param name="Correction">Independent correction check when configured markers were present.</param>
+    /// <param name="Correction">Independent correction check for an observed claim, or an unsupported result when
+    /// the caller requests a kind without configured claim markers.</param>
     public sealed record ComponentCompliance(ComponentOccurrence Component, JsonElement Declaration,
         JsonElement ObservedLicenses, ComplianceEvaluation Evaluation, CorrectionFinding? Correction);
     /// <summary>Machine-readable issues in the document projection or its resource budgets.</summary>

@@ -8,6 +8,8 @@ namespace Spdx.Expressions {
         internal const string NoneKeyword = "NONE";
         internal const string NoAssertionKeyword = "NOASSERTION";
         const int CancellationPollingMask = 255;
+        const string LimitCode = "SPDX_PARSE_LIMIT_EXCEEDED";
+        const string LimitMessage = "An inclusive parser budget was exceeded.";
         /// <summary>Parses the entire string, retaining spelling, source ranges, order and explicit groups.</summary>
         /// <param name="text">The original expression, using only ASCII space, tab, CR or LF as whitespace.</param>
         /// <param name="options">Inclusive budgets, or defaults.</param>
@@ -23,19 +25,61 @@ namespace Spdx.Expressions {
             cancellationToken.ThrowIfCancellationRequested();
             return ParseCore(text, 0, options, cancellationToken);
         }
+        /// <summary>Checks an already parsed expression against inclusive parser budgets in constant time.</summary>
+        /// <param name="expression">A successful parse with measurements from its original source.</param>
+        /// <param name="options">Budgets to apply independently of the original options, or defaults.</param>
+        /// <param name="cancellationToken">Cancellation observed before checking the budgets.</param>
+        /// <returns>Null when all budgets admit the expression, otherwise one typed limit diagnostic.</returns>
+        /// <remarks>
+        /// For successfully parsed source, admission matches parsing the same source with these options.
+        /// The check uses exact measurements and reports the first exceeded budget in this order:
+        /// input length, identifier length, tokens, nodes, parenthesis depth. Spans and failure order
+        /// can differ from a fresh parse, which stops as soon as it encounters a failure.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException">The expression is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">An option is outside its documented range.</exception>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+        public static SpdxDiagnostic? CheckLimits(SpdxParsedExpression expression, SpdxParseOptions? options = null,
+            CancellationToken cancellationToken = default) {
+            ArgumentNullException.ThrowIfNull(expression);
+            options ??= new SpdxParseOptions();
+            options.Check();
+            cancellationToken.ThrowIfCancellationRequested();
+            int length = expression.SourceText.Length;
+            if(length > options.MaxInputLength)
+                return LimitDiagnostic(SpdxParseLimitKind.InputLength, options.MaxInputLength, length,
+                    SpdxParseLimitMeasurement.Exact, new(0, length));
+            var measured = expression.Measurements;
+            if(measured.LongestIdentifier.Length > options.MaxIdentifierLength)
+                return LimitDiagnostic(SpdxParseLimitKind.IdentifierLength, options.MaxIdentifierLength,
+                    measured.LongestIdentifier.Length, SpdxParseLimitMeasurement.Exact, measured.LongestIdentifier);
+            if(measured.Tokens > options.MaxTokens)
+                return LimitDiagnostic(SpdxParseLimitKind.Tokens, options.MaxTokens, measured.Tokens,
+                    SpdxParseLimitMeasurement.Exact, expression.Root.Span);
+            if(measured.Nodes > options.MaxNodes)
+                return LimitDiagnostic(SpdxParseLimitKind.Nodes, options.MaxNodes, measured.Nodes,
+                    SpdxParseLimitMeasurement.Exact, expression.Root.Span);
+            if(measured.Depth > options.MaxParenthesisDepth)
+                return LimitDiagnostic(SpdxParseLimitKind.ParenthesisDepth, options.MaxParenthesisDepth, measured.Depth,
+                    SpdxParseLimitMeasurement.Exact, measured.DeepestParenthesis);
+            return null;
+        }
         // The field reader may already have scanned the leading whitespace. Offsets still refer to the full input.
         internal static SpdxParseResult ParseCore(string text, int start, SpdxParseOptions options, CancellationToken cancellationToken) {
             try {
                 if(text.Length > options.MaxInputLength)
-                    throw Failure("LIMIT_EXCEEDED", new(0, text.Length));
+                    throw new InputFailure(LimitDiagnostic(SpdxParseLimitKind.InputLength, options.MaxInputLength,
+                        text.Length, SpdxParseLimitMeasurement.Exact, new(0, text.Length)));
                 var parser = new Parser(text, start, options, cancellationToken);
                 var root = parser.ParseRoot();
                 cancellationToken.ThrowIfCancellationRequested();
-                var expression = new SpdxParsedExpression(text, root);
+                var expression = new SpdxParsedExpression(text, root, parser.Measured);
                 return new(SpdxParseStatus.Success, expression, null);
             }
             catch(InputFailure failure) {
-                return new(failure.Limit ? SpdxParseStatus.LimitExceeded : SpdxParseStatus.InvalidSyntax, null, failure.Diagnostic);
+                var diagnostic = failure.Diagnostic;
+                var status = diagnostic.Limit is null ? SpdxParseStatus.InvalidSyntax : SpdxParseStatus.LimitExceeded;
+                return new(status, null, diagnostic);
             }
         }
         internal static bool IsIdentifierCharacter(char c) {
@@ -54,15 +98,19 @@ namespace Spdx.Expressions {
         }
         // Only deliberate input failures cross this boundary. Programming/process exceptions propagate.
         static InputFailure Failure(string code, SpdxSourceSpan span) {
-            return new(code, span);
+            var diagnostic = new SpdxDiagnostic("SPDX_PARSE_" + code, SpdxDiagnosticSeverity.Error, span, Messages.For(code));
+            return new(diagnostic);
         }
-        sealed class InputFailure : Exception {
-            internal InputFailure(string code, SpdxSourceSpan span) {
-                Limit = code == "LIMIT_EXCEEDED";
-                Diagnostic = new("SPDX_PARSE_" + code, SpdxDiagnosticSeverity.Error, span, Messages.For(code));
-            }
-            internal bool Limit { get; }
-            internal SpdxDiagnostic Diagnostic { get; }
+        static SpdxDiagnostic LimitDiagnostic(SpdxParseLimitKind kind, int limit, int observed,
+            SpdxParseLimitMeasurement measurement, SpdxSourceSpan span) {
+            var details = new SpdxParseLimitExceeded(kind, limit, observed, measurement, span);
+            return new(LimitCode, SpdxDiagnosticSeverity.Error, span, LimitMessage, details);
+        }
+        static InputFailure LimitFailure(SpdxParseLimitKind kind, int limit, int observed, SpdxSourceSpan span) {
+            return new(LimitDiagnostic(kind, limit, observed, SpdxParseLimitMeasurement.LowerBound, span));
+        }
+        sealed class InputFailure(SpdxDiagnostic diagnostic) : Exception {
+            internal SpdxDiagnostic Diagnostic { get; } = diagnostic;
         }
         static class Messages {
             const string Empty = "An expression operand is required.";
@@ -74,7 +122,6 @@ namespace Spdx.Expressions {
             const string Plus = "One adjacent plus is allowed only after a license identifier.";
             const string With = "WITH requires whitespace and a simple operand followed by one exception identifier.";
             const string Sentinel = "NONE and NOASSERTION are field values, not expression operands.";
-            const string Limit = "An inclusive parser budget was exceeded.";
             internal static string For(string code) {
                 return code switch {
                     "EMPTY_INPUT" => Empty,
@@ -86,13 +133,14 @@ namespace Spdx.Expressions {
                     "INVALID_PLUS" => Plus,
                     "INVALID_WITH" => With,
                     "FIELD_SENTINEL" => Sentinel,
-                    "LIMIT_EXCEEDED" => Limit,
                     _ => throw new InvalidOperationException()
                 };
             }
         }
         enum TokenKind { End, Id, Reference, And, Or, With, Sentinel, Plus, Open, Close }
         readonly record struct Token(TokenKind Kind, SpdxSourceSpan Span, SpdxSourceSpan? Document = null, SpdxSourceSpan? License = null);
+        internal readonly record struct Measurements(int Tokens, int Nodes, SpdxSourceSpan LongestIdentifier,
+            int Depth, SpdxSourceSpan DeepestParenthesis);
         sealed class Parser(string text, int start, SpdxParseOptions options, CancellationToken cancellation) {
             const string DocumentReferencePrefix = "DocumentRef-";
             const string LicenseReferencePrefix = "LicenseRef-";
@@ -101,7 +149,11 @@ namespace Spdx.Expressions {
             int tokens;
             int nodes;
             int depth;
+            int maximumDepth;
+            SpdxSourceSpan deepestParenthesis;
+            SpdxSourceSpan longestIdentifier;
             Token current;
+            internal Measurements Measured => new(tokens, nodes, longestIdentifier, maximumDepth, deepestParenthesis);
             internal SpdxExpressionNode ParseRoot() {
                 Next();
                 if(current.Kind == TokenKind.End)
@@ -140,9 +192,13 @@ namespace Spdx.Expressions {
                 var token = current;
                 if(token.Kind == TokenKind.Open) {
                     if(depth == options.MaxParenthesisDepth)
-                        throw Failure("LIMIT_EXCEEDED", token.Span);
+                        throw LimitFailure(SpdxParseLimitKind.ParenthesisDepth, options.MaxParenthesisDepth, depth + 1, token.Span);
                     CountNode(token.Span);
                     depth++;
+                    if(depth > maximumDepth) {
+                        maximumDepth = depth;
+                        deepestParenthesis = token.Span;
+                    }
                     Next();
                     if(current.Kind == TokenKind.End)
                         throw Failure("UNBALANCED_PARENTHESIS", current.Span);
@@ -207,7 +263,7 @@ namespace Spdx.Expressions {
             void CountNode(SpdxSourceSpan span) {
                 cancellation.ThrowIfCancellationRequested();
                 if(nodes == options.MaxNodes)
-                    throw Failure("LIMIT_EXCEEDED", span);
+                    throw LimitFailure(SpdxParseLimitKind.Nodes, options.MaxNodes, nodes + 1, span);
                 nodes++;
             }
             void Next() {
@@ -219,7 +275,7 @@ namespace Spdx.Expressions {
                     return;
                 }
                 if(tokens == options.MaxTokens)
-                    throw Failure("LIMIT_EXCEEDED", new(start, 1));
+                    throw LimitFailure(SpdxParseLimitKind.Tokens, options.MaxTokens, tokens + 1, new(start, 1));
                 tokens++;
                 var kind = text[position] switch {
                     '(' => TokenKind.Open,
@@ -239,10 +295,13 @@ namespace Spdx.Expressions {
                 if(!IsIdentifierCharacter(text[position]))
                     throw Failure("INVALID_CHARACTER", new(position, 1));
                 // Reserve enough room to classify whole keywords even with a tiny ID budget.
+                int scanLimit = Math.Max(options.MaxIdentifierLength, LongestReservedTokenLength);
                 while(position < text.Length && IsIdentifierCharacter(text[position])) {
                     Poll();
-                    if(position - start >= Math.Max(options.MaxIdentifierLength, LongestReservedTokenLength))
-                        throw Failure("LIMIT_EXCEEDED", new(start, position - start + 1));
+                    if(position - start == scanLimit) {
+                        int observed = position - start + 1;
+                        throw LimitFailure(SpdxParseLimitKind.IdentifierLength, options.MaxIdentifierLength, observed, new(start, observed));
+                    }
                     position++;
                 }
                 var word = text.AsSpan(start, position - start);
@@ -254,8 +313,12 @@ namespace Spdx.Expressions {
                     _ => TokenKind.Id
                 };
                 var span = new SpdxSourceSpan(start, position - start);
-                if(kind == TokenKind.Id && span.Length > options.MaxIdentifierLength)
-                    throw Failure("LIMIT_EXCEEDED", span);
+                if(kind == TokenKind.Id) {
+                    if(span.Length > options.MaxIdentifierLength)
+                        throw new InputFailure(LimitDiagnostic(SpdxParseLimitKind.IdentifierLength, options.MaxIdentifierLength,
+                            span.Length, SpdxParseLimitMeasurement.Exact, span));
+                    RecordIdentifier(span);
+                }
                 if(kind is TokenKind.And or TokenKind.Or) {
                     if((start > 0 && !IsWhitespace(text[start - 1]) && text[start - 1] is not '(' and not ')') ||
                         (position < text.Length && !IsWhitespace(text[position]) && text[position] is not '(' and not ')'))
@@ -287,13 +350,21 @@ namespace Spdx.Expressions {
                 int start = position;
                 while(position < text.Length && IsIdentifierCharacter(text[position])) {
                     Poll();
-                    if(position - start == options.MaxIdentifierLength)
-                        throw Failure("LIMIT_EXCEEDED", new(start, position - start + 1));
+                    if(position - start == options.MaxIdentifierLength) {
+                        int observed = position - start + 1;
+                        throw LimitFailure(SpdxParseLimitKind.IdentifierLength, options.MaxIdentifierLength, observed, new(start, observed));
+                    }
                     position++;
                 }
                 if(position == start)
                     throw Failure("INVALID_REFERENCE", new(referenceStart, position - referenceStart));
-                return new(start, position - start);
+                var span = new SpdxSourceSpan(start, position - start);
+                RecordIdentifier(span);
+                return span;
+            }
+            void RecordIdentifier(SpdxSourceSpan span) {
+                if(span.Length > longestIdentifier.Length)
+                    longestIdentifier = span;
             }
             bool Starts(string prefix) {
                 return text.AsSpan(position).StartsWith(prefix, StringComparison.Ordinal);

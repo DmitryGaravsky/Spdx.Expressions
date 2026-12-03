@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using System.Threading;
 using Spdx.Expressions;
 
@@ -113,7 +115,9 @@ namespace Spdx.Compliance {
         /// <summary>A legacy pending correction route requires confirmation without a catalog.</summary>
         CorrectionUnconfirmed,
         /// <summary>A correction claim failed verification against the pinned catalog.</summary>
-        CorrectionMismatch
+        CorrectionMismatch,
+        /// <summary>A term alias produces a WITH pair and the original occurrence already has an exception.</summary>
+        AliasExceptionConflict
     }
     /// <summary>An immutable explanation for an expression, operand or declaration-level decision.</summary>
     /// <param name="Decision">Policy outcome.</param>
@@ -145,17 +149,36 @@ namespace Spdx.Compliance {
         public ReferenceFinding? Reference { get; internal init; }
         /// <summary>Gets available delivery evidence.</summary>
         public NoticeFinding? Notice { get; internal init; }
+        /// <summary>Gets every applicable schema 2 plural notice result in policy order, including failed and verified
+        /// requirements, or null when the operand has no plural notice requirements.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ImmutableArray<NoticeRequirementFinding>? NoticeRequirements { get; internal init; }
         /// <summary>Gets available ownership evidence.</summary>
         public OwnershipFinding? Ownership { get; internal init; }
         /// <summary>Gets conflicting observed texts in source order.</summary>
         public ImmutableArray<string> ConflictingObservations { get; internal init; } = [];
         /// <summary>Gets the configured license identifier for a named alias evaluated as an SPDX ID.</summary>
         public string? AliasTarget { get; internal init; }
+        /// <summary>Gets the applicable schema 2 alias and its original and effective SPDX terms, when present.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ComplianceTermAlias? TermAlias { get; internal init; }
+        /// <summary>Gets the matched presence key for a global ban or a ban on an aliased term or exact WITH pair.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? ProhibitedTerm { get; internal init; }
         /// <summary>Gets the correction claim ID associated with a legacy pending rule.</summary>
         public string? PendingCorrectionId { get; internal init; }
-        /// <summary>Gets the underlying SPDX diagnostics supplied by the field reader.</summary>
+        /// <summary>Gets the underlying SPDX diagnostics from reading the field or checking the parsed expression's budgets.</summary>
         public ImmutableArray<SpdxDiagnostic> Diagnostics { get; internal init; } = [];
+        internal FindingProjection? Projection { get; init; }
     }
+    /// <summary>Evidence for a schema 2 policy rewrite in the finding's original source coordinates.</summary>
+    /// <param name="OriginalTerm">Original term in canonical catalogue casing where known. The finding retains the raw spelling.</param>
+    /// <param name="RuleSource">Canonical exact alias key in the identified policy snapshot.</param>
+    /// <param name="RuleTarget">Canonical target configured for the key.</param>
+    /// <param name="EffectiveTerm">Term used by the policy, or null when the rewrite would stack two exceptions.</param>
+    /// <param name="OriginalLicenseIsDeprecated">Whether the original left license is deprecated in the catalogue.</param>
+    public sealed record ComplianceTermAlias(string OriginalTerm, string RuleSource, string RuleTarget, string? EffectiveTerm,
+        bool OriginalLicenseIsDeprecated);
     /// <summary>Reference lookup and exact-definition approval evidence.</summary>
     /// <param name="SourceDocument">Supplied local scope, if any.</param>
     /// <param name="TargetDocument">Resolved target document identity, if known.</param>
@@ -173,6 +196,12 @@ namespace Spdx.Compliance {
     /// <param name="InventoryComplete">Whether the caller asserted the inventory is complete.</param>
     public sealed record NoticeFinding(string? Delivery, string File, string ExpectedSha256,
         string? ObservedSha256, bool InventoryComplete);
+    /// <summary>The result of checking one exact-term notice requirement against the supplied delivery.</summary>
+    /// <param name="ConfiguredTerm">Canonical exact term listed by the requirement in the policy.</param>
+    /// <param name="EffectiveTerm">Canonical exact term used after applying any policy alias.</param>
+    /// <param name="Notice">Required file and digest, delivery identity and observed inventory evidence.</param>
+    /// <param name="Status">One of NoticeVerified, NoticeMissing, NoticeMismatch or NoticeUnverified.</param>
+    public sealed record NoticeRequirementFinding(string ConfiguredTerm, string EffectiveTerm, NoticeFinding Notice, ComplianceReason Status);
     /// <summary>Evidence used to evaluate a named ownership rule.</summary>
     /// <param name="PackageIdentity">Supplied versioned package identity, if available.</param>
     /// <param name="Name">Original declaration, including punctuation and hyphenation.</param>
@@ -188,16 +217,63 @@ namespace Spdx.Compliance {
     /// <summary>The evaluation of one license field in original source coordinates.</summary>
     /// <param name="Policy">Exact policy identity.</param>
     /// <param name="Profile">Requested profile name.</param>
-    /// <param name="SourceText">Original declaration text, if a single string was supplied.</param>
+    /// <param name="SourceText">Original decoded string for the finding tree, when available.</param>
     /// <param name="Finding">Decision and explanation.</param>
     /// <param name="IsComplete">False if a resource limit prevented complete evaluation.</param>
     public sealed record ComplianceEvaluation(CompliancePolicyIdentity Policy, string Profile, string? SourceText,
         ComplianceFinding Finding, bool IsComplete) {
-        /// <summary>Projects known policy steps from the final finding. The decision, blocking evidence and
+        /// <summary>Gets the matched schema 2 profile name, which together with <see cref="Policy"/> identifies
+        /// the effective rules. Null indicates a missing profile or the legacy schema 1 result contract.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? EffectiveProfile => PolicyProjection?.EffectiveProfile;
+        /// <summary>Gets the identity of the embedded SPDX registry used for license lookups in Compliance.</summary>
+        /// <remarks>Project this property explicitly when exporting the registry identity. The evaluation's JSON shape is unchanged.</remarks>
+        [JsonIgnore]
+        public SpdxRegistryIdentity RegistryIdentity => SpdxLicenseRegistry.Default.Identity;
+        /// <summary>Gets the original source key for the finding tree when the evaluation identifies one.
+        /// In CycloneDX this is a JSON Pointer. A component or collection can carry the decisive cause while
+        /// the enclosed tree uses the string at this key.</summary>
+        [JsonIgnore]
+        public string? SourceKey => MatchingProjection?.SourceKey;
+        /// <summary>Gets the original source key for action coordinates when projection is eligible and the source has a key.</summary>
+        [JsonIgnore]
+        public string? ActionSourceKey => AreActionsSuppressed ? null : MatchingProjection?.ActionSourceKey;
+        /// <summary>Gets the original string for action coordinates when projection is eligible and the string is available.</summary>
+        [JsonIgnore]
+        public string? ActionSourceText => AreActionsSuppressed ? null :
+            MatchingProjection is { } projection ? projection.ActionSourceText : SourceText;
+        /// <summary>Gets the finding used to project actions, or null when projection is suppressed.</summary>
+        [JsonIgnore]
+        public ComplianceFinding? ActionFinding => AreActionsSuppressed ? null : MatchingProjection?.ActionFinding ?? Finding;
+        /// <summary>Gets whether incomplete work, a blocking finding or a mismatch with the finding's original inputs
+        /// prevents action projection. An eligible finding can still have no actions.</summary>
+        [JsonIgnore]
+        public bool AreActionsSuppressed => ActionProjection.IsSuppressed(this);
+        FindingProjection? PolicyProjection => Finding.Projection is { } projection &&
+            projection.Policy == Policy && projection.Profile == Profile ? projection : null;
+        internal FindingProjection? MatchingProjection => PolicyProjection is { } projection &&
+            projection.SourceText == SourceText && projection.Decision == Finding.Decision &&
+            projection.Reason == Finding.Reason ? projection : null;
+        internal ComplianceEvaluation WithProjection(ComplianceFinding finding, string? effectiveProfile, string? sourceKey = null,
+            DecisionFact? actions = null, bool suppressActions = false) {
+            string? actionSourceText = actions is null ? SourceText : actions.SourceText;
+            string? actionSourceKey = actionSourceText is null ? null : actions?.Key ?? sourceKey;
+            var actionFinding = ReferenceEquals(actions?.Finding, finding) ? null : actions?.Finding;
+            var projection = new FindingProjection(Policy, Profile, effectiveProfile, SourceText, sourceKey, IsComplete,
+                finding.Decision, finding.Reason, suppressActions, actionSourceKey, actionSourceText, actionFinding);
+            return this with { Finding = finding with { Projection = projection } };
+        }
+        /// <summary>Projects known policy steps from <see cref="ActionFinding"/>. The decision, blocking evidence and
         /// completion status remain on this evaluation. The projection acquires no external evidence.</summary>
+        /// <remarks>Reconstructing an evaluation with its original finding and inputs retains the finding's projection.
+        /// Replacing the finding uses the replacement's evidence. Changing the text does not relocate the original
+        /// spans. A caller-created record represents the supplied values and does not verify them against a policy.</remarks>
         /// <exception cref="System.OperationCanceledException">Cancellation was requested.</exception>
         public ComplianceActionSummary GetActionSummary(CancellationToken cancellationToken = default) {
             return ActionProjection.Project(this, cancellationToken);
         }
     }
+    sealed record FindingProjection(CompliancePolicyIdentity Policy, string Profile, string? EffectiveProfile,
+        string? SourceText, string? SourceKey, bool WasComplete, ComplianceDecision Decision, ComplianceReason Reason,
+        bool SuppressActions, string? ActionSourceKey, string? ActionSourceText, ComplianceFinding? ActionFinding);
 }

@@ -17,7 +17,9 @@ are explicitly disabled; a successful consumer check also requires unchanged use
 machine PATH raw registry values, value existence and registry value kinds on Windows.
 The process PATH is checked too. Non-Windows runs mark persistent registry checks as
 not applicable. The consumer exercises public node enumeration and walker
-cancellation, and compiles both documented traversal examples against the package.
+cancellation, checks typed parser limit evidence, and compiles the documented examples
+against the package. The `recheck-limit` example produces JSON with the measured value
+and span, checked against the documented output in both executions.
 Each invocation retains its package, logs and run.json under a unique
 `artifacts/verification/<run-id>` directory, including failed runs. The mutable
 `artifacts/latest-verification.json` pointer identifies the latest run and its status.
@@ -27,9 +29,12 @@ select a new evidence directory; an existing directory is rejected.
 
 The default pipeline also runs the Spdx.Compliance NUnit suite in Debug and Release,
 packs Compliance at its own version, and builds and executes the [example](compliance.md)
-in a fresh PackageReference consumer. Development verification uses the paired Expressions
-package. A Compliance release resolves Expressions and NuGet.Versioning from the configured
-dependency source. The smoke test records the candidate and loaded assembly hashes.
+in a fresh PackageReference consumer. It executes the text and JSON modes and parses
+the structured evidence for verified, prohibited, ambiguous and incomplete results.
+Development verification uses the paired Expressions package. A Compliance release
+resolves Expressions and NuGet.Versioning from the configured dependency source.
+The smoke result records the candidate, assembly and restored Expressions hashes,
+the resolved dependency versions and the JSON output location.
 
 ## Focused checks
 
@@ -316,8 +321,8 @@ fixtures and data available in the source checkout.
 
 ```powershell
 ./eng/test-release.ps1
-./eng/prepare-release.ps1 -Tag v1.1.1
-./eng/prepare-release.ps1 -Tag compliance-v0.1.0
+./eng/prepare-release.ps1 -Tag v1.2.0
+./eng/prepare-release.ps1 -Tag compliance-v0.2.0
 ```
 
 The standalone script tests stable/prerelease tags, malformed versions, package
@@ -363,6 +368,37 @@ Generated output paths in these instructions describe files created by a local r
 they are not links to files shipped in the repository.
 
 ## Release verification
+
+### Spdx.Expressions 1.2.0 and Spdx.Compliance 0.2.0
+
+On 3 December 2026, the Windows local pipeline with SDK 10.0.404 ran 896
+Expressions tests and 673 Compliance tests successfully in both Debug and Release.
+The Compliance integration matrix varies trust mode, exact or wrong-source
+binding, whole-evidence presence scope and each of the entry, character and
+expression-length ceilings, with complete-input controls. Separate fixtures
+check each native parser ceiling, presence on both sides of a pair, applicable
+denials despite incomplete work, retained source coordinates and the effect of
+blockers on projected and aggregated actions. Direct conclusion tests cover
+missing profiles during replay, rejected bindings and exhausted inputs. They
+check that repeated evaluation keeps one equivalent cause per source and
+preserves distinct findings.
+
+The isolated consumers check the local candidate packages. The Compliance
+consumer checks the paired Expressions 1.2.0 dependency and NuGet.Versioning
+8.0.0, along with the text and JSON examples. The JSON run covers a source-bound
+replay, effective conclusion aggregation and verification with a marker-free
+correction catalog. The pipeline checks that Windows PATH values and registry
+types stay unchanged.
+
+A separate consumer built against local Expressions 1.1.1 and Compliance 0.1.0
+archives produced the same 67 lines of JSON with the new packages, both when
+recompiled and when run from its original binary. The sample covered schema 1
+decisions, actions, diagnostics and a CycloneDX source conflict.
+
+For distribution status and release checksums see
+[Expressions 1.2.0](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/v1.2.0)
+and [Compliance 0.2.0](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.2.0).
+[Hosted CI](ci.md) describes the separate platform checks.
 
 ### Spdx.Compliance 0.1.0
 

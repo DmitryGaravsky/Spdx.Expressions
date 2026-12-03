@@ -2,6 +2,7 @@ using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using NuGet.Versioning;
@@ -30,20 +31,24 @@ namespace Spdx.Compliance {
             return new(ids, ids == 1 ? id : null, sources, sources == 1 ? source : null);
         }
     }
-    sealed class CorrectionCatalog {
-        const string NuGetKind = "nuget";
+    sealed partial class CorrectionCatalog {
+        internal const string NuGetKind = "nuget";
         readonly FrozenDictionary<string, string> artifactKinds;
         readonly FrozenDictionary<string, ImmutableArray<Candidate>> packages;
         readonly string source;
         CorrectionCatalog(Dictionary<string, string> artifactKinds, Dictionary<string, List<Candidate>> candidates,
+            Dictionary<(string Kind, string Identity), List<SubjectCandidate>> subjects,
             string source, string digest) {
             this.artifactKinds = artifactKinds.ToFrozenDictionary(StringComparer.Ordinal);
             packages = candidates.ToFrozenDictionary(item => item.Key, item => item.Value.ToImmutableArray(), StringComparer.OrdinalIgnoreCase);
+            this.subjects = subjects.ToFrozenDictionary(item => item.Key, item => item.Value.ToImmutableArray());
+            subjectKinds = subjects.Keys.Select(key => key.Kind).ToFrozenSet(StringComparer.Ordinal);
             this.source = source;
             Digest = digest;
         }
         internal string Digest { get; }
-        internal static CorrectionCatalog Load(ReadOnlyMemory<byte> bytes, int maxDepth, string source, string digest,
+        internal bool HasNuGetRules => packages.Count != 0;
+        internal static CorrectionCatalog Load(ReadOnlyMemory<byte> bytes, int maxDepth, string source, string digest, bool readSubjects,
             CancellationToken token) {
             try {
                 using(var json = Input.Parse(bytes, maxDepth, token)) {
@@ -52,6 +57,7 @@ namespace Spdx.Compliance {
                         throw Invalid("Expected a nonempty array of correction rules.");
                     var kinds = new Dictionary<string, string>(StringComparer.Ordinal);
                     var candidates = new Dictionary<string, List<Candidate>>(StringComparer.OrdinalIgnoreCase);
+                    var subjects = new Dictionary<(string Kind, string Identity), List<SubjectCandidate>>();
                     foreach(var rule in root.EnumerateArray()) {
                         token.ThrowIfCancellationRequested();
                         string? id = rule.Text("id"), kind = rule.Text("artifactKind");
@@ -59,9 +65,11 @@ namespace Spdx.Compliance {
                             throw Invalid("Each catalog entry requires a unique ID and artifact kind.");
                         if(kind == NuGetKind)
                             AddRule(rule, id, candidates, token);
+                        else if(readSubjects && rule.Get("subject").ValueKind != JsonValueKind.Undefined)
+                            AddSubjectRule(rule, id, kind, subjects, token);
                     }
                     token.ThrowIfCancellationRequested();
-                    return new(kinds, candidates, source, digest);
+                    return new(kinds, candidates, subjects, source, digest);
                 }
             }
             catch(InputDepthException exception) {
@@ -73,7 +81,7 @@ namespace Spdx.Compliance {
                 throw new CompliancePolicyException(CompliancePolicyError.InvalidCatalog, $"{message} {exception.Message}", exception);
             }
         }
-        static void AddRule(JsonElement entry, string id, Dictionary<string, List<Candidate>> candidates, CancellationToken token) {
+        static Rule ReadRule(JsonElement entry, string id) {
             var license = entry.Get("license");
             string? licenseId = license.Text("id"), name = license.Text("name"), url = license.Text("url");
             var idKind = license.Get("id").ValueKind;
@@ -82,7 +90,10 @@ namespace Spdx.Compliance {
             if(hasId == hasName || string.IsNullOrWhiteSpace(hasId ? licenseId : name) ||
                 string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
                 throw Invalid($"Correction '{id}' requires one license ID or name and an absolute URL.");
-            var rule = new Rule(id, licenseId, name, url);
+            return new(id, licenseId, name, url);
+        }
+        static void AddRule(JsonElement entry, string id, Dictionary<string, List<Candidate>> candidates, CancellationToken token) {
+            var rule = ReadRule(entry, id);
             var selectors = entry.Get("packageSelectors");
             if(selectors.ValueKind == JsonValueKind.Undefined) {
                 AddSelector(entry);
@@ -98,14 +109,16 @@ namespace Spdx.Compliance {
                 string? package = selector.Text("packageId");
                 if(package is null || !PackageIdentity.IsPackageId(package) ||
                     selector.Text("versionRange") is not { } versionRange ||
-                    !VersionRange.TryParse(versionRange, allowFloating: false, out var range) ||
-                    range.Equals(VersionRange.None) || IsEmpty(range))
+                    !TryReadRange(versionRange, out var range))
                     throw Invalid($"Correction '{id}' has an invalid package ID or NuGet version range.");
                 if(!candidates.TryGetValue(package, out var list))
                     candidates.Add(package, list = []);
                 bool exact = range.IsMinInclusive && range.IsMaxInclusive && range.MinVersion == range.MaxVersion;
                 list.Add(new(rule, range, exact));
             }
+        }
+        static bool TryReadRange(string text, out VersionRange range) {
+            return VersionRange.TryParse(text, allowFloating: false, out range!) && !range.Equals(VersionRange.None) && !IsEmpty(range);
         }
         static bool IsEmpty(VersionRange range) {
             if(range.MinVersion is not { } min || range.MaxVersion is not { } max)

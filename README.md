@@ -10,7 +10,7 @@
 Read SPDX license fields in .NET 10 and show where each result came from. Keep the
 original spelling and source positions, display names from an offline catalogue, and
 resolve custom license references against documents your application supplies.
-See the [1.1 example](#inspect-a-license-field) for a field containing both a listed
+See the [field inspection example](#inspect-a-license-field) for a field containing both a listed
 license and a document-qualified reference.
 
 The parser retains an immutable syntax tree with explicit groups and operand order.
@@ -22,7 +22,16 @@ embedded catalogue is v3.29.0. These versions are independent of the package ver
 Source: [DmitryGaravsky/Spdx.Expressions](https://github.com/DmitryGaravsky/Spdx.Expressions).
 
 For component-level distribution policy and CycloneDX 1.6 analysis, see the separate
-[Spdx.Compliance package](docs/compliance.md).
+[Spdx.Compliance 0.2.0 package](docs/compliance.md). It can replay recorded choices
+at their original license fields, retain presence bans and other blockers, and
+aggregate effective decisions and actions with their source coordinates.
+
+Spdx.Expressions 1.2.0 adds typed parser limit evidence and lets callers recheck
+an existing syntax tree against tighter budgets. The machine-readable
+[budget example](docs/usage.md#recheck-a-parsed-expression-against-tighter-budgets)
+shows how to export the original span and measurement. Track distribution and
+artifact checksums on [NuGet](https://www.nuget.org/packages/Spdx.Expressions/1.2.0)
+and the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/v1.2.0).
 
 ## When to use it
 
@@ -44,6 +53,7 @@ For component-level distribution policy and CycloneDX 1.6 analysis, see the sepa
 | Operation | What it establishes |
 | --- | --- |
 | Parse | The entire input follows the fixed syntax profile and configured limits |
+| [Check parsed expression limits](docs/api.md#checking-parser-budgets) | A successful parse fits the caller's budgets, with typed evidence of any rejection |
 | [Read a license field](docs/usage.md#read-a-license-field) | The observed field is missing, empty, an explicit special value, an expression, or a syntax/limit failure |
 | Validate | Which identifiers exist in the supplied catalogue, plus all unresolved references |
 | [Resolve references](docs/api.md#document-scoped-reference-resolution) | Which caller-supplied definition each local or document-qualified license reference denotes |
@@ -63,7 +73,7 @@ expression strings; it does not extract them from prose or read complete SBOM do
 With the .NET 10 SDK, install the package from your application's project directory:
 
 ```powershell
-dotnet add package Spdx.Expressions --source https://api.nuget.org/v3/index.json
+dotnet add package Spdx.Expressions --version 1.2.0 --source https://api.nuget.org/v3/index.json
 ```
 
 See [NuGet setup](docs/usage.md#install-from-nuget) for a complete console application setup.

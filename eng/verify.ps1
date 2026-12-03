@@ -61,6 +61,7 @@ try {
     }
     Invoke-Checked -Arguments (@('build', 'Spdx.Compliance.Examples/Spdx.Compliance.Examples.csproj', '-c', 'Release', '--no-restore', '-m:1') + $versionProperties) -Environment $sdkEnvironment -LogBase "$runDirectory/checks/compliance-examples-build"
     Invoke-Checked -Arguments @('run', '--project', 'Spdx.Compliance.Examples/Spdx.Compliance.Examples.csproj', '-c', 'Release', '--no-build', '--no-restore') -Environment $sdkEnvironment -LogBase "$runDirectory/checks/compliance-examples"
+    Invoke-Checked -Arguments @('run', '--project', 'Spdx.Compliance.Examples/Spdx.Compliance.Examples.csproj', '-c', 'Release', '--no-build', '--no-restore', '--', '--json') -Environment $sdkEnvironment -LogBase "$runDirectory/checks/compliance-evidence-example"
     Invoke-Checked -Arguments (@('build', 'Spdx.Expressions.Examples/Spdx.Expressions.Examples.csproj', '-c', 'Release', '--no-restore', '-m:1') + $versionProperties) -Environment $sdkEnvironment -LogBase "$runDirectory/checks/examples-build"
     Invoke-Checked -Arguments @('format', 'whitespace', 'Spdx.Expressions.slnx', '--verify-no-changes', '--no-restore') -Environment $sdkEnvironment -LogBase "$runDirectory/checks/format"
     Invoke-Checked -Arguments @('format', 'whitespace', 'eng/package-consumer', '--folder', '--verify-no-changes') -Environment $sdkEnvironment -LogBase "$runDirectory/checks/format-consumer"
@@ -77,7 +78,7 @@ try {
         $package = Join-Path "$runDirectory/packages" $name
         if (-not $DependencySource) { $DependencySource = $RestoreSource }
         if (-not $DependencySource) { $DependencySource = 'https://api.nuget.org/v3/index.json' }
-        $consumer = @{ Package = $package; Version = $complianceVersion; DependencySource = $DependencySource
+        $consumer = @{ Package = $package; Version = $complianceVersion; ExpressionsVersion = $expressionsVersion; DependencySource = $DependencySource
             OutputDirectory = "$runDirectory/compliance-smoke" }
         if ($PackageId -cne 'Spdx.Compliance') { $consumer.ExpressionsPackage = $packages[0].FullName }
         & "$PSScriptRoot/compliance-package-smoke.ps1" @consumer
