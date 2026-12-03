@@ -6,24 +6,55 @@ Spdx.Compliance is an offline .NET 10 library for evaluating SPDX license fields
 CycloneDX 1.6 component occurrences against a caller-supplied distribution policy.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.1.0
+dotnet add package Spdx.Compliance --version 0.2.0
 ```
 
-- Load a versioned JSON policy with `CompliancePolicy.Load`. An optional correction catalog
-  must match the SHA-256 recorded in that policy.
+- Load a schema 1 or 2 JSON policy with `CompliancePolicy.Load`. Schema 2 supports
+  optional SPDX term aliases, category rules, license preferences, profile overrides,
+  global prohibitions, multiple notices and CycloneDX conclusion verification. An optional
+  correction catalog must match the SHA-256 recorded in that policy.
 - Call `ComplianceEngine.Evaluate` for one field, with optional SPDX document scope,
-  recorded choices for independent and nested ORs, and delivery evidence.
+  recorded choices for independent and nested ORs, and delivery evidence. Read
+  `RegistryIdentity` on the evaluation to record its embedded SPDX catalogue.
+- Call `ComplianceEngine.EvaluateParsed` to reuse a successfully parsed expression under
+  the policy's expression limits, or `OrSelectionSet.ApplySelections` to inspect and
+  format the residual expression from a batch of choices without loading a policy.
+- Call `ComplianceEngine.CompareConclusion` for structural comparison of two original
+  expressions, or `ComplianceEngine.EvaluateConclusion` to audit the relationship and
+  inspect the hypothetical replay. Opt in to accepting a unique inferred choice.
+- Call `ComplianceEngine.AnalyzeAlternatives` or `AnalyzeParsedAlternatives` to inspect
+  available routes and request a verified choice batch. Single-ID recommendations
+  use the policy ranking or an in-memory override and apply to one prospective
+  declaration. A combined assessment can still block advice for that occurrence.
+- Call `GetCategoryAnalysis()` on an alternative analysis to inspect all term occurrences
+  and summarize possible and required categories across structural or fully allowed routes.
 - Call `CycloneDxComplianceAnalyzer.Analyze` for a CycloneDX 1.6 JSON stream. Inspect each
   occurrence's decision, declared and observed licenses, and independent correction finding.
-- Call `GetActionSummary()` on either evaluation to see current choices and evidence checks,
-  plus branch conditions for eligible routes.
+- Call `CycloneDxComplianceAnalyzer.AnalyzeDetailed` for per-field JSON Pointers, source-bound
+  replay and scan coverage. Choose how to interpret recorded conclusions independently
+  of extending presence checks beyond the eligible pair. A mandatory denial in
+  the compared declaration takes precedence over disagreement. Both causes remain visible.
+  Read `SourceKey` on either report's evaluation for the JSON Pointer of its decoded source text.
+- Call `CompliancePolicy.VerifyCorrection` to check a correction against the pinned
+  catalog and trusted occurrence identity supplied by your application. Schema 2
+  supports exact identity tuples with optional version ranges and marker-free
+  catalogs for direct checks of non-NuGet rules.
+- Call `GetActionSummary()` on a policy evaluation to see current choices and evidence checks,
+  plus branch conditions for eligible routes. Shared notice actions retain each originating
+  occurrence and its applicable choices.
+- Call `ComplianceAggregator` to select and group evaluations or CycloneDX occurrences
+  by policy and outcome. Use `ConclusionEvaluation.ToOccurrence` to include a
+  conclusion's effective result and full comparison evidence. The summary retains
+  current and contingent actions, occurrence provenance, exclusions and coverage.
 
-A verified correction confirms the expected supplier statement. Distribution depends on the
+A verified correction confirms the assertion matches the pinned rule. Distribution depends on the
 applicable policy rules and evidence. A complete document report describes the evaluated
 occurrences and does not issue a release approval.
 
-The package depends on `Spdx.Expressions` and `NuGet.Versioning`. All policy data and evidence are supplied by
-the application. Evaluation performs no network or filesystem access.
+Version 0.2.0 declares dependencies on Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0.
+The application supplies all policy data and evidence. Evaluation performs no network
+or filesystem access.
 
-See the [policy schema, API and runnable example for 0.1.0](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.1.0/docs/compliance.md)
-in the source repository.
+See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.2.0/docs/compliance.md).
+Track distribution and artifact checksums on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.2.0)
+and the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.2.0).

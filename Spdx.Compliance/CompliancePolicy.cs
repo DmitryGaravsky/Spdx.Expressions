@@ -32,27 +32,52 @@ namespace Spdx.Compliance {
     }
     /// <summary>An immutable distribution policy, optionally bound to a pinned correction catalog.</summary>
     public sealed class CompliancePolicy {
-        const int SupportedSchema = 1;
+        const int LegacySchema = 1;
+        internal const int ExtendedSchema = 2;
         const int MaxSupportedExpressionCharacters = 65_536;
         static readonly JsonSerializerOptions JsonOptions = new() {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         };
         CompliancePolicy(CompliancePolicyIdentity identity, PolicyRules rules, CorrectionProperties? markers,
-            CorrectionCatalog? catalog, int maxCharacters) {
+            FrozenDictionary<string, CorrectionProperties> markersByKind,
+            CorrectionCatalog? catalog, int maxCharacters, ComplianceLicensePreferences preferences, bool verifyConclusions) {
             Identity = identity;
             Rules = rules;
             Markers = markers;
+            MarkersByKind = markersByKind;
             Catalog = catalog;
+            PreferredLicenses = preferences;
+            VerifyConclusions = verifyConclusions;
             ParseOptions = new() { MaxInputLength = maxCharacters };
         }
         /// <summary>Gets the identity of the exact policy and optional catalog bytes.</summary>
         public CompliancePolicyIdentity Identity { get; }
+        /// <summary>Gets the ranking of the default profile for new single-license recommendations.</summary>
+        public ComplianceLicensePreferences PreferredLicenses { get; }
+        /// <summary>Gets whether CycloneDX defaults to accepting eligible unique conclusions and checking all license evidence for presence bans.</summary>
+        public bool VerifyConclusions { get; }
         internal PolicyRules Rules { get; }
         internal CorrectionProperties? Markers { get; }
+        internal FrozenDictionary<string, CorrectionProperties> MarkersByKind { get; }
         internal CorrectionCatalog? Catalog { get; }
         internal SpdxParseOptions ParseOptions { get; }
-        /// <summary>Loads schema version 1 from UTF-8 JSON and verifies any pinned catalog before parsing its rules.
+        /// <summary>Checks an asserted correction against the exact pinned catalog and an independent subject.
+        /// The result describes provenance and applicability. Evaluate distribution policy separately.
+        /// The legacy NuGet selector path is available through <see cref="CycloneDxComplianceAnalyzer"/>.</summary>
+        /// <remarks>Schema 2 catalogs containing only non-NuGet rules can be pinned without CycloneDX claim markers.</remarks>
+        public CorrectionFinding VerifyCorrection(CorrectionAssertion assertion, TrustedCorrectionSubject? subject = null,
+            CancellationToken cancellationToken = default) {
+            ArgumentNullException.ThrowIfNull(assertion);
+            ArgumentException.ThrowIfNullOrWhiteSpace(assertion.ArtifactKind);
+            cancellationToken.ThrowIfCancellationRequested();
+            return Catalog is { } catalog ? catalog.Check(assertion, subject, cancellationToken)
+                : new(assertion.Id, assertion.Source, CorrectionStatus.Unverified, null) {
+                    ArtifactKind = assertion.ArtifactKind,
+                    Applicability = CorrectionApplicability.NotChecked
+                };
+        }
+        /// <summary>Loads schema version 1 or 2 from UTF-8 JSON and verifies any pinned catalog before parsing its rules.
         /// Both streams start at their current positions, remain open and may be non-seekable.</summary>
         /// <exception cref="CompliancePolicyException">Invalid configuration or catalog, mismatched pin or exceeded byte limit.</exception>
         /// <exception cref="IOException">A supplied stream could not be read.</exception>
@@ -65,8 +90,30 @@ namespace Spdx.Compliance {
             PolicyInput data;
             try {
                 using(var json = Input.Parse(bytes, limits.MaxJsonDepth, cancellationToken)) {
-                    data = json.RootElement.Deserialize<PolicyInput>(JsonOptions) ??
+                    var root = json.RootElement;
+                    data = root.Deserialize<PolicyInput>(JsonOptions) ??
                         throw Invalid("The policy root must be an object.");
+                    if(data.SchemaVersion is not LegacySchema and not ExtendedSchema)
+                        throw Invalid($"schemaVersion must be {LegacySchema} or {ExtendedSchema}.");
+                    var preferenceKind = root.Get("preferredLicenses").ValueKind;
+                    if(preferenceKind != JsonValueKind.Undefined) {
+                        if(data.SchemaVersion != ExtendedSchema)
+                            throw Invalid("preferredLicenses requires schemaVersion 2.");
+                        if(preferenceKind != JsonValueKind.Array)
+                            throw Invalid("preferredLicenses must be an array.");
+                    }
+                    var verificationKind = root.Get("verifyConclusions").ValueKind;
+                    if(verificationKind != JsonValueKind.Undefined) {
+                        if(data.SchemaVersion != ExtendedSchema)
+                            throw Invalid("verifyConclusions requires schemaVersion 2.");
+                        if(verificationKind is not (JsonValueKind.True or JsonValueKind.False))
+                            throw Invalid("verifyConclusions must be a Boolean.");
+                    }
+                    RequireExtendedCollection(root, data.SchemaVersion, "termAliases", JsonValueKind.Object);
+                    RequireExtendedCollection(root, data.SchemaVersion, "termCategories", JsonValueKind.Object);
+                    RequireExtendedCollection(root, data.SchemaVersion, "globalProhibitions", JsonValueKind.Array);
+                    RequireExtendedCollection(root, data.SchemaVersion, "notices", JsonValueKind.Array);
+                    RequireExtendedCollection(root, data.SchemaVersion, "correctionPropertiesByKind", JsonValueKind.Object);
                 }
             }
             catch(InputDepthException exception) {
@@ -78,8 +125,6 @@ namespace Spdx.Compliance {
                 throw new CompliancePolicyException(CompliancePolicyError.InvalidPolicy, $"{message} {exception.Message}", exception);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if(data.SchemaVersion != SupportedSchema)
-                throw Invalid($"schemaVersion must be {SupportedSchema}.");
             string id = RequiredText(data.Id, "id");
             int maxCharacters = data.MaxExpressionCharacters ?? MaxSupportedExpressionCharacters;
             if(maxCharacters is < 1 or > MaxSupportedExpressionCharacters)
@@ -87,12 +132,14 @@ namespace Spdx.Compliance {
             if((data.CorrectionCatalog is null) != (correctionCatalog is null))
                 throw new CompliancePolicyException(CompliancePolicyError.CatalogRequired,
                     "Supply a catalog stream exactly when the policy declares correctionCatalog.");
-            var markers = ReadMarkers(data.CorrectionProperties);
-            var rules = new PolicyRules(data, markers, cancellationToken);
+            var markers = ReadMarkers(data.CorrectionProperties, "correctionProperties");
+            var markersByKind = ReadMarkersByKind(data.CorrectionPropertiesByKind, cancellationToken);
+            var rules = new PolicyRules(data, markers, limits, JsonOptions, cancellationToken);
             CorrectionCatalog? catalog = null;
             if(correctionCatalog is not null && data.CorrectionCatalog is { } pin) {
-                if(markers is null)
-                    throw Invalid("correctionCatalog requires correctionProperties.");
+                bool hasMarkers = markers is not null || markersByKind.Count != 0;
+                if(!hasMarkers && data.SchemaVersion == LegacySchema)
+                    throw Invalid("correctionCatalog requires correctionProperties or correctionPropertiesByKind.");
                 if(!Input.IsDigest(pin.Sha256))
                     throw Invalid("correctionCatalog.sha256 must contain 64 hexadecimal digits.");
                 string source = RequiredText(pin.Source, "correctionCatalog.source");
@@ -101,11 +148,24 @@ namespace Spdx.Compliance {
                 if(!string.Equals(digest, pin.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new CompliancePolicyException(CompliancePolicyError.CatalogPinMismatch,
                         $"Correction catalog SHA-256 mismatch. Expected {pin.Sha256}, got {digest}.");
-                catalog = CorrectionCatalog.Load(catalogBytes, limits.MaxJsonDepth, source, digest, cancellationToken);
+                catalog = CorrectionCatalog.Load(catalogBytes, limits.MaxJsonDepth, source, digest,
+                    data.SchemaVersion == ExtendedSchema, cancellationToken);
+                if(!hasMarkers && catalog.HasNuGetRules)
+                    throw Invalid("NuGet correction rules require correctionProperties or correctionPropertiesByKind.");
             }
             string policyDigest = Input.Digest(bytes.Span, cancellationToken);
-            var identity = new CompliancePolicyIdentity(id, SupportedSchema, policyDigest, catalog?.Digest);
-            return new(identity, rules, markers, catalog, maxCharacters);
+            var identity = new CompliancePolicyIdentity(id, data.SchemaVersion, policyDigest, catalog?.Digest);
+            return new(identity, rules, markers, markersByKind, catalog, maxCharacters, rules.Profiles["default"].Preferences,
+                data.VerifyConclusions == true);
+        }
+        static void RequireExtendedCollection(JsonElement root, int schema, string name, JsonValueKind expected) {
+            var kind = root.Get(name).ValueKind;
+            if(kind == JsonValueKind.Undefined)
+                return;
+            if(schema != ExtendedSchema)
+                throw Invalid($"{name} requires schemaVersion 2.");
+            if(kind != expected)
+                throw Invalid($"{name} must be {(expected == JsonValueKind.Object ? "an object" : "an array")}.");
         }
         static ReadOnlyMemory<byte> Acquire(Stream stream, ComplianceLimits limits, string input, CancellationToken token) {
             try {
@@ -116,13 +176,27 @@ namespace Spdx.Compliance {
                 throw new CompliancePolicyException(CompliancePolicyError.InputLimit, $"{message} Input: {input}.", exception);
             }
         }
-        static CorrectionProperties? ReadMarkers(CorrectionProperties? properties) {
+        static FrozenDictionary<string, CorrectionProperties> ReadMarkersByKind(Dictionary<string, CorrectionProperties?>? input,
+            CancellationToken token) {
+            if(input is null)
+                return FrozenDictionary<string, CorrectionProperties>.Empty;
+            var markers = new Dictionary<string, CorrectionProperties>(StringComparer.Ordinal);
+            foreach(var (kind, properties) in input) {
+                token.ThrowIfCancellationRequested();
+                RequiredText(kind, "correctionPropertiesByKind key");
+                if(kind == CorrectionCatalog.NuGetKind || properties is null)
+                    throw Invalid("Each correctionPropertiesByKind value requires markers for a kind other than nuget.");
+                markers.Add(kind, ReadMarkers(properties, $"correctionPropertiesByKind.{kind}")!);
+            }
+            return markers.ToFrozenDictionary(StringComparer.Ordinal);
+        }
+        static CorrectionProperties? ReadMarkers(CorrectionProperties? properties, string field) {
             if(properties is null)
                 return null;
-            string id = RequiredText(properties.Id, "correctionProperties.id");
-            string source = RequiredText(properties.Source, "correctionProperties.source");
+            string id = RequiredText(properties.Id, $"{field}.id");
+            string source = RequiredText(properties.Source, $"{field}.source");
             if(id == source)
-                throw Invalid("correctionProperties.id and .source must be distinct.");
+                throw Invalid($"{field}.id and .source must be distinct.");
             return properties;
         }
         internal static string RequiredText(string? text, string field) {
@@ -136,8 +210,11 @@ namespace Spdx.Compliance {
     }
     sealed record PolicyInput(int SchemaVersion, string? Id, string?[]? Allow, string?[]? Deny,
         string?[]? AllowExactPairs, string?[]? DenyExactPairs, NoticeRule? Notice, int? MaxExpressionCharacters,
-        ReferenceApproval?[]? ReferenceApprovals, Dictionary<string, string?[]?>? Profiles, NamedRule?[]? NamedLicenses,
-        CorrectionProperties? CorrectionProperties, CatalogPin? CorrectionCatalog, PendingCorrection?[]? PendingCorrections);
+        ReferenceApproval?[]? ReferenceApprovals, Dictionary<string, JsonElement>? Profiles, NamedRule?[]? NamedLicenses,
+        CorrectionProperties? CorrectionProperties, CatalogPin? CorrectionCatalog, PendingCorrection?[]? PendingCorrections,
+        string?[]? PreferredLicenses, bool? VerifyConclusions, Dictionary<string, string?>? TermAliases,
+        Dictionary<string, string?[]?>? TermCategories, string?[]? GlobalProhibitions, NoticeInput?[]? Notices,
+        Dictionary<string, CorrectionProperties?>? CorrectionPropertiesByKind);
     sealed record NoticeRule(string License, string File, string Sha256);
     sealed record ReferenceApproval(string Document, string Id, string Sha256);
     sealed record NamedRule(string?[]? Names, string? Owner, string? License);
@@ -145,60 +222,26 @@ namespace Spdx.Compliance {
     sealed record CatalogPin(string Sha256, string Source);
     sealed record PendingCorrection(string Package, string License, string Id);
     sealed class PolicyRules {
-        readonly FrozenDictionary<string, ComplianceDecision> licenses;
-        readonly FrozenDictionary<(string License, string Exception), ComplianceDecision> pairs;
         readonly FrozenSet<(string Document, string Id, string Sha256)> approvals;
-        internal PolicyRules(PolicyInput policy, CorrectionProperties? markers, CancellationToken token) {
-            var licenseRules = new Dictionary<string, ComplianceDecision>(StringComparer.Ordinal);
-            AddLicenses(licenseRules, policy.Allow, ComplianceDecision.Allow, "allow", token);
-            AddLicenses(licenseRules, policy.Deny, ComplianceDecision.Deny, "deny", token);
-            if(policy.Notice is { } notice) {
-                string id = License(notice.License, "notice.license", token);
-                if(licenseRules.ContainsKey(id) || id.EndsWith('+') || !Input.IsRelativeFile(notice.File) || !Input.IsDigest(notice.Sha256) ||
-                    !SpdxLicenseRegistry.Default.TryGetLicense(id, out var entry) || entry.IsDeprecated)
-                    throw CompliancePolicy.Invalid("notice requires an unlisted, nondeprecated license, a relative file and a SHA-256 digest.");
-                Notice = new(id, notice.File, notice.Sha256.ToLowerInvariant());
-            }
-            licenses = licenseRules.ToFrozenDictionary(StringComparer.Ordinal);
-            var pairRules = new Dictionary<(string, string), ComplianceDecision>();
-            AddPairs(pairRules, policy.AllowExactPairs, ComplianceDecision.Allow, "allowExactPairs", token);
-            AddPairs(pairRules, policy.DenyExactPairs, ComplianceDecision.Deny, "denyExactPairs", token);
-            pairs = pairRules.ToFrozenDictionary();
+        internal PolicyRules(PolicyInput policy, CorrectionProperties? markers, ComplianceLimits limits,
+            JsonSerializerOptions json, CancellationToken token) {
+            Terms = new(policy, limits.MaxCategoryMemberships, token);
+            Profiles = PolicyProfile.Read(policy, Terms, limits, json, token);
+            GlobalProhibitions = PolicyProfile.ReadPresence(policy.GlobalProhibitions, true, "globalProhibitions", token);
             approvals = ReadApprovals(policy.ReferenceApprovals, token);
-            Profiles = ReadProfiles(policy.Profiles, token);
             Names = ReadNames(policy.NamedLicenses, token);
             Pending = ReadPending(policy.PendingCorrections, markers, token);
         }
-        internal NoticeRule? Notice { get; }
-        internal FrozenDictionary<string, FrozenSet<string>> Profiles { get; }
+        internal PolicyTerms Terms { get; }
+        internal FrozenDictionary<string, PolicyProfile> Profiles { get; }
+        internal FrozenSet<string> GlobalProhibitions { get; }
         internal FrozenDictionary<string, NamedRule> Names { get; }
         internal FrozenDictionary<(string Package, string License, string Id), PendingCorrection> Pending { get; }
-        internal bool TryLicense(string license, out ComplianceDecision decision) {
-            return licenses.TryGetValue(license, out decision);
-        }
-        internal bool TryPair(string license, string exception, out ComplianceDecision decision) {
-            return pairs.TryGetValue((license, exception), out decision);
+        internal PolicyProfile? GetProfile(string? name) {
+            return name is null ? null : Profiles.GetValueOrDefault(name);
         }
         internal bool Approves(string document, string id, string digest) {
             return approvals.Contains((document, id, digest));
-        }
-        static FrozenDictionary<string, FrozenSet<string>> ReadProfiles(Dictionary<string, string?[]?>? input, CancellationToken token) {
-            var profiles = new Dictionary<string, FrozenSet<string>>(StringComparer.Ordinal) {
-                ["default"] = FrozenSet<string>.Empty
-            };
-            if(input is not null) {
-                foreach(var (name, items) in input) {
-                    CompliancePolicy.RequiredText(name, "profiles key");
-                    if(items is null)
-                        throw CompliancePolicy.Invalid($"profiles.{name} must be an array.");
-                    var banned = new Dictionary<string, ComplianceDecision>(StringComparer.Ordinal);
-                    AddLicenses(banned, items, ComplianceDecision.Deny, $"profiles.{name}", token);
-                    if(banned.Count == 0 && name != "default")
-                        throw CompliancePolicy.Invalid($"profiles.{name} must contain a prohibited license.");
-                    profiles[name] = banned.Keys.ToFrozenSet(StringComparer.Ordinal);
-                }
-            }
-            return profiles.ToFrozenDictionary(StringComparer.Ordinal);
         }
         static FrozenSet<(string, string, string)> ReadApprovals(ReferenceApproval?[]? input, CancellationToken token) {
             var approvals = new HashSet<(string, string, string)>();
@@ -246,35 +289,8 @@ namespace Spdx.Compliance {
             }
             return pending.ToFrozenDictionary();
         }
-        static void AddLicenses(Dictionary<string, ComplianceDecision> target, string?[]? terms,
-            ComplianceDecision decision, string field, CancellationToken token) {
-            foreach(string? term in terms ?? []) {
-                string id = License(term, field, token);
-                if(!target.TryAdd(id, decision))
-                    throw CompliancePolicy.Invalid($"Duplicate or conflicting rule for '{id}' in {field}.");
-            }
-        }
         static string License(string? term, string field, CancellationToken token) {
-            string text = CompliancePolicy.RequiredText(term, field);
-            var parsed = SpdxExpressionParser.Parse(text, cancellationToken: token);
-            if(parsed.Expression?.Root is not SpdxLicenseExpression license ||
-                !SpdxLicenseRegistry.Default.TryGetLicense(license.Identifier, out var entry))
-                throw CompliancePolicy.Invalid($"{field} requires a known simple SPDX license, got '{text}'.");
-            return license.OrLater ? entry.Identifier + "+" : entry.Identifier;
-        }
-        static void AddPairs(Dictionary<(string, string), ComplianceDecision> target, string?[]? entries,
-            ComplianceDecision decision, string field, CancellationToken token) {
-            foreach(string? item in entries ?? []) {
-                string text = CompliancePolicy.RequiredText(item, field);
-                var parsed = SpdxExpressionParser.Parse(text, cancellationToken: token);
-                if(parsed.Expression?.Root is not SpdxWithExpression { Operand: SpdxLicenseExpression license } pair ||
-                    !SpdxLicenseRegistry.Default.TryGetLicense(license.Identifier, out var entry) ||
-                    !SpdxLicenseRegistry.Default.TryGetException(pair.ExceptionIdentifier, out var exception))
-                    throw CompliancePolicy.Invalid($"{field} requires a known SPDX license and exception pair, got '{text}'.");
-                string id = license.OrLater ? entry.Identifier + "+" : entry.Identifier;
-                if(!target.TryAdd((id, exception.Identifier), decision))
-                    throw CompliancePolicy.Invalid($"Duplicate or conflicting WITH rule '{text}' in {field}.");
-            }
+            return PolicyTerm.ReadKind(term, field, false, token).License;
         }
     }
 }

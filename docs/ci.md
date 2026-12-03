@@ -10,9 +10,12 @@ and executes the same eng/verify.ps1 pipeline as local development, including do
 links/snippets, documentation fixtures and runnable examples against both packed libraries.
 The Expressions package consumer loads a synthetic catalogue pair from files through both
 overloads and checks its hashes and validation results alongside the embedded snapshot.
+It also runs the typed parser-budget JSON example in the runner and as a standalone
+program against the packed library.
 The Compliance consumer restores the exact candidate from a dedicated local feed into
-an empty cache, checks the installed package and assembly hashes, and runs the policy
-and CycloneDX example. Development CI supplies the paired Expressions build on the same feed.
+an empty cache, checks its dependency declarations, resolved versions and hashes, and
+runs the policy and CycloneDX examples in text and JSON modes. Development CI supplies
+the paired Expressions build on the same feed and checks its restored hash.
 
 ```text
 Docs + offline script tests ──→ Restore ──→ Debug/Release tests

@@ -18,7 +18,7 @@ namespace Spdx.Compliance {
     public sealed class OrSelectionSet {
         /// <summary>Maximum number of entries accepted in a batch, including repeats.</summary>
         public const int MaxEntries = 8_192;
-        /// <summary>Snapshots the entries. The evaluator validates their coordinates and active routes atomically.</summary>
+        /// <summary>Snapshots the entries. Applying the batch validates their coordinates and active routes atomically.</summary>
         /// <exception cref="ArgumentOutOfRangeException">The batch exceeds <see cref="MaxEntries"/>.</exception>
         /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
         public OrSelectionSet(string sourceText, IEnumerable<OrSelection> selections, CancellationToken cancellationToken = default) {
@@ -40,9 +40,23 @@ namespace Spdx.Compliance {
         public string SourceText { get; }
         /// <summary>Gets the supplied entries in caller order.</summary>
         public ImmutableArray<OrSelection> Selections { get; }
+        /// <summary>Applies this batch to the original syntax tree without evaluating a policy.</summary>
+        /// <returns>A residual view built from the original nodes, or null if any entry or the source text fails to bind.</returns>
+        /// <remarks>Every entry must address a distinct OR at its exact original span and select a direct operand
+        /// within range. A choice below another OR requires the enclosing OR to select the route to that choice.
+        /// An empty batch can bind to matching source and leaves all alternatives open.</remarks>
+        /// <exception cref="ArgumentNullException">The expression is null.</exception>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+        public OrSelectionApplication? ApplySelections(SpdxParsedExpression expression, CancellationToken cancellationToken = default) {
+            ArgumentNullException.ThrowIfNull(expression);
+            var entries = Bind(expression, cancellationToken);
+            return entries is null ? null : OrSelectionApplication.Create(expression, entries, cancellationToken);
+        }
         internal Dictionary<(int Start, int Length), int>? Bind(SpdxParsedExpression expression, CancellationToken token) {
+            token.ThrowIfCancellationRequested();
             if(!string.Equals(SourceText, expression.SourceText, StringComparison.Ordinal))
                 return null;
+            token.ThrowIfCancellationRequested();
             var entries = new Dictionary<(int, int), int>(Selections.Length);
             foreach(var selection in Selections) {
                 token.ThrowIfCancellationRequested();
@@ -50,7 +64,29 @@ namespace Spdx.Compliance {
                     return null;
             }
             // Any unmatched entry was inactive, had no OR at its exact span, or had an invalid operand index.
-            return CountActive(expression.Root, entries, token) == entries.Count ? entries : null;
+            int matched = entries.Count == 0 ? 0 : CountActive(expression.Root, entries, token);
+            token.ThrowIfCancellationRequested();
+            return matched == entries.Count ? entries : null;
+        }
+        internal static OrSelection? FindLegacyChoice(SpdxParsedExpression expression, string text, CancellationToken token) {
+            var root = expression.Root;
+            while(root is SpdxGroupExpression group) {
+                token.ThrowIfCancellationRequested();
+                root = group.Inner;
+            }
+            if(root is not SpdxOrExpression or)
+                return null;
+            int? selected = null;
+            for(int index = 0; index < or.Operands.Count; index++) {
+                token.ThrowIfCancellationRequested();
+                var span = or.Operands[index].Span;
+                if(!expression.SourceText.AsSpan(span.Start, span.Length).SequenceEqual(text))
+                    continue;
+                if(selected is not null)
+                    return null;
+                selected = index;
+            }
+            return selected is int operand ? new(or.Span, operand) : null;
         }
         static int CountActive(SpdxExpressionNode node, Dictionary<(int, int), int> entries, CancellationToken token) {
             token.ThrowIfCancellationRequested();

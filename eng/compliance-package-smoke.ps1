@@ -2,12 +2,16 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$DependencySource, [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$ExpressionsPackage)
+    [string]$ExpressionsPackage, [string]$ExpressionsVersion)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/Invoke-Checked.ps1"
 $root = Split-Path $PSScriptRoot -Parent
 $Version = & "$PSScriptRoot/get-version.ps1" -Version $Version
+if (-not $ExpressionsVersion) { $ExpressionsVersion = & "$PSScriptRoot/get-version.ps1" }
+[xml]$centralVersions = Get-Content -LiteralPath "$root/Directory.Packages.props" -Raw
+$versioning = $centralVersions.Project.ItemGroup.PackageVersion | Where-Object Include -CEQ 'NuGet.Versioning'
+$dependencyVersions = [ordered]@{ 'Spdx.Expressions' = $ExpressionsVersion; 'NuGet.Versioning' = $versioning.Version }
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $output) { throw "Refusing to reuse package smoke output: $output" }
 [void][IO.Directory]::CreateDirectory($output)
@@ -35,7 +39,7 @@ $dependencies = [Security.SecurityElement]::Escape($DependencySource)
 </configuration>
 "@ | Set-Content -Encoding utf8 "$workspace/NuGet.Config"
 Copy-Item -LiteralPath "$root/global.json" -Destination $workspace
-Copy-Item -LiteralPath "$root/Spdx.Compliance.Examples/Program.cs" -Destination $workspace
+Copy-Item -LiteralPath "$root/Spdx.Compliance.Examples/Program.cs", "$root/Spdx.Compliance.Examples/EvidenceExample.cs" -Destination $workspace
 @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -47,8 +51,21 @@ Copy-Item -LiteralPath "$root/Spdx.Compliance.Examples/Program.cs" -Destination 
 "@ | Set-Content -Encoding utf8 "$workspace/Consumer.csproj"
 $options = @{ WorkingDirectory = $workspace; Environment = @{
     DOTNET_CLI_HOME = "$workspace/cli-home"; NUGET_PACKAGES = "$workspace/packages"; NUGET_HTTP_CACHE_PATH = "$workspace/http-cache"
+    NUGET_PLUGIN_PATHS = ''
 } }
 Invoke-Checked @options -Arguments @('restore', 'Consumer.csproj', '--configfile', "$workspace/NuGet.Config", '--no-http-cache', '-p:NuGetAudit=false') -LogBase "$output/restore"
+$assets = Get-Content -LiteralPath "$workspace/obj/project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+foreach ($dependency in $dependencyVersions.GetEnumerator()) {
+    if (-not $assets.libraries.Contains("$($dependency.Key)/$($dependency.Value)")) {
+        throw "Consumer did not restore $($dependency.Key) at the expected version $($dependency.Value)."
+    }
+}
+$expressionsName = "spdx.expressions.$ExpressionsVersion.nupkg"
+$installedExpressions = "$workspace/packages/spdx.expressions/$ExpressionsVersion/$expressionsName"
+$expressionsHash = (Get-FileHash -LiteralPath $installedExpressions).Hash
+if ($ExpressionsPackage -and (Get-FileHash -LiteralPath $ExpressionsPackage).Hash -cne $expressionsHash) {
+    throw 'Restored Expressions package differs from the paired candidate.'
+}
 Invoke-Checked @options -Arguments @('build', 'Consumer.csproj', '-c', 'Release', '--no-restore') -LogBase "$output/build"
 $assembly = "$workspace/bin/Release/net10.0/Spdx.Compliance.dll"
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($assembly)
@@ -58,6 +75,25 @@ $installed = "$workspace/packages/spdx.compliance/$Version/$($name.ToLowerInvari
 if ((Get-FileHash -LiteralPath $installed).Hash -cne $hash) { throw 'Restored package differs from the packed candidate.' }
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Package).ProviderPath)
 try {
+    foreach ($entry in 'lib/net10.0/Spdx.Compliance.dll', 'lib/net10.0/Spdx.Compliance.xml', 'README.md', 'LICENSE', 'Spdx.Compliance.nuspec') {
+        if ($null -eq $archive.GetEntry($entry)) { throw "Compliance package is missing $entry." }
+    }
+    $stream = $archive.GetEntry('Spdx.Compliance.nuspec').Open()
+    try { $specification = [Xml.Linq.XDocument]::Load($stream) }
+    finally { $stream.Dispose() }
+    $namespace = $specification.Root.Name.Namespace
+    $groups = @($specification.Descendants($namespace + 'group'))
+    if ($groups.Count -ne 1 -or $groups[0].Attribute('targetFramework').Value -cne 'net10.0') {
+        throw 'Expected one dependency group for net10.0 in the Compliance package.'
+    }
+    $dependencies = @($groups[0].Elements($namespace + 'dependency'))
+    if ($dependencies.Count -ne $dependencyVersions.Count) { throw 'Unexpected Compliance package dependency count.' }
+    foreach ($dependency in $dependencyVersions.GetEnumerator()) {
+        $matches = @($dependencies | Where-Object { $_.Attribute('id').Value -ceq $dependency.Key })
+        if ($matches.Count -ne 1 -or $matches[0].Attribute('version').Value -cne $dependency.Value) {
+            throw "Unexpected dependency declaration for $($dependency.Key) in the Compliance package."
+        }
+    }
     $stream = $archive.GetEntry('lib/net10.0/Spdx.Compliance.dll').Open()
     try { $dllHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
     finally { $stream.Dispose() }
@@ -65,5 +101,20 @@ try {
 finally { $archive.Dispose() }
 if ((Get-FileHash -LiteralPath $assembly).Hash -cne $dllHash) { throw 'Consumer DLL differs from the candidate.' }
 Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll') -LogBase "$output/run"
+Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--json') -LogBase "$output/evidence"
+$json = Get-Content -LiteralPath "$output/evidence.stdout.log" -Raw | ConvertFrom-Json
+if ($json.Verified.Reason -cne 'ChoiceAllowed' -or $json.Strict.Reason -cne 'ProhibitedPresence' -or
+    $json.Ambiguous.Relationship -cne 'AmbiguousSelection' -or $json.MandatoryDenial.Decision -cne 'Deny' -or
+    $json.Supplied.Agreement -cne 'SuppliedSelection' -or
+    $json.Supplied.ActionSourcePointer -cne '/components/1/evidence/licenses/0/expression' -or
+    $json.Incomplete.IsComplete -ne $false -or $json.Aggregate.IsComplete -ne $false -or
+    $json.StandaloneRecommendation.OperandIndex -ne 0 -or $json.StandaloneRecommendation.CombinedAdviceSuppressed -ne $true -or
+    $json.EffectivePair.Audit -cne 'SourceConflict' -or $json.EffectivePair.Adopted -cne 'NoticeUnverified' -or
+    $json.EffectivePair.ActionSourceKey -cne 'original-notice-route' -or $json.EffectivePair.Action -cne 'VerifyNotice' -or
+    $json.Correction.MarkerFreeCatalog -ne $true -or $json.Correction.Status -cne 'Verified' -or
+    $json.Correction.WithoutIdentity -cne 'MissingTrustedIdentity') {
+    throw 'The packaged evidence example did not produce the expected JSON outcomes.'
+}
 [ordered]@{ package = $name; sha256 = $hash.ToLowerInvariant(); assemblySha256 = $dllHash.ToLowerInvariant()
-    version = $Version; workspace = $workspace; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"
+    version = $Version; workspace = $workspace; dependencies = $dependencyVersions; expressionsSha256 = $expressionsHash.ToLowerInvariant()
+    jsonExample = 'evidence.stdout.log'; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"

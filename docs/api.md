@@ -16,12 +16,14 @@ are available starting with 1.0.0.
 Version 1.1.0 adds the license field reader, document-scoped reference context and
 `Name`, `Reference` and `SeeAlso` on both catalogue entry types.
 See [names and links](catalogue.md#names-and-links) for their types and external-data handling.
+Version 1.2.0 adds typed parser limit diagnostics and `SpdxExpressionParser.CheckLimits`.
 
 ## Operations
 
 | Entry point | Input | Result |
 | --- | --- | --- |
 | `SpdxExpressionParser.Parse` | String, optional `SpdxParseOptions` | `SpdxParseResult` |
+| `SpdxExpressionParser.CheckLimits` | `SpdxParsedExpression`, optional `SpdxParseOptions` | `SpdxDiagnostic` for the first exceeded budget, or null |
 | `SpdxLicenseFieldReader.Read` | Nullable string, optional `SpdxParseOptions` | `SpdxLicenseFieldResult` |
 | `SpdxExpressionValidator.Validate` | `SpdxParsedExpression`, registry, optional `SpdxValidationOptions` | `SpdxValidationResult` |
 | `SpdxReferenceContext.Create` | Available document identities, license definitions, document bindings, optional context budgets | Reusable offline reference context |
@@ -103,6 +105,28 @@ no diagnostics; failure has one primary diagnostic and no partial AST. Null requ
 arguments and invalid options throw ordinary argument exceptions. Cancellation throws
 OperationCanceledException without a partial result. Unexpected program/process errors
 are not converted into malformed-input results.
+
+### Checking parser budgets
+
+Use `SpdxExpressionParser.CheckLimits(expression, options, cancellationToken)` before
+operating on an expression parsed under different budgets. For source that has already
+parsed successfully, a null result means that `Parse(expression.SourceText, options)`
+would also admit it. Omitting options applies the default budgets. The check compares
+the supplied options with measurements made during the original parse. It takes constant
+time and requires no scanning, AST traversal or catalogue. It checks cancellation at
+entry after validating the arguments.
+
+An `SPDX_PARSE_LIMIT_EXCEEDED` diagnostic from Parse, the field reader or CheckLimits
+exposes `SpdxDiagnostic.Limit`. The `SpdxParseLimitExceeded` details report the budget
+`Kind`, inclusive `Limit`, `Observed` value, `Measurement` and original UTF-16 `Span`.
+Other diagnostics expose null. See [limits and cancellation](syntax.md#limits-and-cancellation)
+for the measurement and span rules.
+
+`System.Text.Json` retains the existing four-property diagnostic shape. To export
+typed details, serialize `diagnostic.Limit` directly or include it explicitly in an
+application-owned projection such as `new { Diagnostic = diagnostic, diagnostic.Limit }`.
+
+### Validation results
 
 Validate requires an explicit registry. It returns **all** identifier and reference
 occurrences in source order within each list, including repetitions. Spans allow

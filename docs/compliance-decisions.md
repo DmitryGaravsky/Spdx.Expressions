@@ -1,6 +1,67 @@
 # Stable decision semantics
 
-Contract revision 1 applies to Spdx.Compliance 0.1.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
+Contract revision 1 applies to ordinary license evaluations in Spdx.Compliance 0.1.0 and 0.2.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
+
+Starting with 0.2.0, `EvaluateParsed` applies these rules to an admitted original syntax
+tree. `OrSelectionSet.ApplySelections` uses the same validation for exact selection
+batches and returns the residual expression without deciding which licenses are allowed.
+
+## Term rewrites and presence
+
+Schema 2 term aliases use exact known spellings after catalogue canonicalization,
+including an adjacent plus. A matching alias on the left of WITH can replace that
+left term and carry forward the original exception. A pair-valued target and an
+existing exception produce `Review / AliasExceptionConflict`. The finding retains
+both terms and the original exception span. An independently denied original exact
+term takes precedence.
+
+An explicit denial of the original exact term continues to apply. Otherwise policy
+evaluation uses the effective exact term, running its notice check when applicable.
+A WITH pair, including one introduced by an alias, requires a decision for the
+complete pair. Schema 1 and schema 2 use the same exact-pair decision semantics
+for unmapped terms. An original exact allow alone cannot authorize an effective term.
+Conflicting original and effective allow and deny rules fail policy loading.
+
+Presence rules scan every original occurrence, including discarded OR alternatives.
+They check the original and mapped license bases, exact plus terms and any exact
+WITH pairs configured in schema 2. A rejected pair rewrite is also checked against
+its configured target. Any hit yields `Deny / ProhibitedPresence` in original source
+coordinates. The exact matched key is exposed for global bans and findings on
+aliased terms or exact WITH pairs. Combined conclusion and CycloneDX evidence retain
+the keys per scanned source.
+
+Schema 2 checks the union of the profile's local presence rules and
+`globalProhibitions`. A global rule may coexist with a route-level allow.
+Presence denial takes precedence even if that route was discarded by the
+recorded choice. When the requested profile is unknown, global rules can still
+deny a source admitted within the input limits. A named profile's decisions,
+rankings and delivery obligations are evaluated together using its effective lists.
+
+## Delivery requirements
+
+Every file requirement for the active exact term must verify. The operand
+retains all its `NoticeRequirements` in configuration order. The strongest
+result supplies the operand's ordinary decision and reason.
+
+| Inventory evidence for applicable files | Decision | Operand reason |
+| --- | --- | --- |
+| Any supplied digest differs | Deny | `NoticeMismatch` |
+| Otherwise, any required path is absent from a complete inventory | Deny | `NoticeMissing` |
+| Otherwise, any required path lacks evidence in a partial or absent inventory | Conditional | `NoticeUnverified` |
+| Every required file has a matching digest | Allow | `NoticeVerified` |
+
+A failed requirement remains a finding. Pending checks on the active route
+still appear alongside a mismatched file on that route. For open ORs, the
+normal action rules apply only to eligible alternatives.
+
+Shared plural notice actions are ordered by the first occurrence in the
+applicable collection, breaking ties by rule order. A file required by at least
+one current occurrence appears in current actions. Otherwise it appears once
+in the contingent collection. A contingent shared check's displayed
+`RequiredChoices` is its first path. `NoticeSources` lists all paths and
+original occurrences in traversal order. Any listed path is sufficient to
+activate that file check. A selected OR excludes discarded sources from the
+action summary and retains their individual findings.
 
 ## AND
 
@@ -62,3 +123,191 @@ Assume MIT is allowed and an OFL-1.1 rule requires a particular NOTICE in the de
 | MIT selected, NOTICE unverified | Allow / ChoiceAllowed | None | None. OFL evidence remains in the tree. |
 
 See [policy, selection and evidence APIs](compliance.md).
+
+## Route availability and recommendations
+
+The alternative analysis projects an already evaluated declaration. It
+considers a route fully available when all its retained terms are allowed
+under current evidence. A selected OR inherits its selected child's
+availability. An open OR uses the best available child, an AND requires every
+child, and a group inherits its inner expression. From best to least
+available, the states are `Available`, `RequiresEvidence` and `Unavailable`.
+This calculation preserves independent mandatory terms. It visits the tree
+without enumerating combinations of independent choices.
+
+A global presence denial blocks overall availability even when a particular
+branch is locally available. Unconfigured profiles, invalid declarations and
+bindings, and incomplete evaluations also yield no verified route. Local
+participation follows ancestor choices independently of availability. An
+unselected child of a selected OR is discarded. Every child of an open OR
+is contingent unless its parent is already discarded.
+
+A verified route completes choices in source order and includes any
+existing valid bindings. Single-ID advice ranks only complete Allow paths
+through groups and open ORs to one known, nondeprecated ID. A witness can
+contain a compound, pair, plus term or reference. Every returned batch is
+replayed once against the original parse, policy, profile and evidence, with
+no remaining open choices. Recommendations apply only to new choices.
+Historical comparison and document evaluation keep their own blockers. A
+recommendation from separately analyzing one original string applies only to
+that string under the supplied context. Use the effective compound assessment
+when acting on its occurrence.
+
+| First applicable condition for a recommendation query | Status |
+| --- | --- |
+| Evaluation exceeded a resource limit | `Incomplete` |
+| Whole-expression route availability is `Unavailable` | `Blocked` |
+| The caller supplied a selection, including an empty batch | `SelectionSupplied` |
+| The declaration has no open OR | `NoOpenChoice` |
+| The effective ranking is empty | `Disabled` |
+| No allowed single-ID route exists | `NoEligibleLicense` |
+| Allowed single-ID routes exist outside the ranking | `NoMatchingRank` |
+| The chosen batch fails verification | `ReplayRejected` |
+| The best-ranked route replays to a complete Allow | `Recommended` |
+
+## Category route semantics
+
+Category evidence describes the supplied expression independently of the distribution
+decision. `GetCategoryAnalysis` computes whole-expression summaries in one route scope.
+
+| Scope | Considered routes |
+| --- | --- |
+| `Structural` | All original routes consistent with accepted choices, including denied, unresolved and conditionally eligible routes. This is the default. |
+| `Allowed` | Routes that can reach `Allow` by recording any remaining choices with the supplied evidence. Global presence rules can remove the entire route universe. |
+
+Possible categories form a union across contributing branches. Every AND child
+contributes its required categories. An open OR requires only the categories shared
+by all its contributing children. A selected OR takes its chosen child, and a
+group takes its inner result. The tree preserves each occurrence even if different
+branches share a category. With no whole-expression route, `HasConsideredRoutes` is
+false and both summary sets are empty. Subtree sets and local availability remain
+inspectable. A category in every route can have different originating occurrences.
+`IsRequired` on an occurrence indicates that the specific source occurrence is in
+every considered route. For example, in `(MIT OR GPL-3.0-only) AND LGPL-2.1-only`,
+the LGPL occurrence remains structurally required even if MIT is the only allowed
+OR branch.
+
+The tree exposes unclassified occurrences, their participation and whether any
+considered route can include one. At an open OR, `IsMixedChoice` detects different
+nonempty possible category sets among its contributing direct branches after the
+caller-supplied ordinal exclusions. Each nested OR has its own flag and branch tree.
+Category matches and sets retain excluded comparison IDs. An allowed WITH pair can
+carry explanatory tags without adding a policy action.
+
+A rejected binding keeps admitted occurrences available for inspection and leaves
+the whole-expression route scope empty. Without a configured profile, the projection
+can still bind valid structural choices and summarize structural routes. The allowed
+scope is empty. The projection uses the same expression ceilings and computes the
+sets over the tree without enumerating combinations of independent choices.
+
+## Comparing and evaluating a conclusion
+
+The combined decision contract below applies to `EvaluateConclusion` in 0.2.0.
+Each input must be a successful parse. Field-less and malformed inputs can be
+handled through the ordinary field API. The combined operation checks each
+input against the policy's parser ceilings before traversing it.
+
+`CompareConclusion` compares ordered syntax trees. It ignores spacing and
+redundant grouping, flattens adjacent ANDs or adjacent ORs for comparison, and
+compares known identifiers using their catalogue roles. Operand order,
+multiplicity, plus and exact WITH pairings remain significant. Unknown
+identifier spellings compare ordinally. References require identical components
+and an asserted common document scope. Reference resolution and approval are
+independent policy findings.
+
+A supplied batch binds to the original declaration, including its source key
+and exact text, before its residual is compared. The original agreement remains
+available even when a selection changes the result. Without a supplied batch,
+equal full expressions keep their choices open. For a changed atomic conclusion,
+the comparison follows groups and ORs and distinguishes zero, one and multiple
+paths. An AND cannot be reduced to an atom by OR choices. For a changed compound
+with potentially relevant choices, the operation requires an explicit replay.
+Ambiguity and the need for a binding are completed assessments.
+
+Audit is the default. It leaves an inferred disagreement unresolved and
+computes its hypothetical replay separately. `AcceptUniqueSelection` permits
+a unique inferred path to serve as the caller's choice. A successfully bound
+supplied selection whose residual agrees is accepted in either mode. The trust
+mode addresses agreement. Both modes apply the same distribution policy and
+presence rules.
+
+| First applicable fact | Effective outcome |
+| --- | --- |
+| Any configured presence rule matches in either admitted source | `Deny / ProhibitedPresence`. Prefer the first declaration hit, then the first conclusion hit. |
+| A mandatory route, verified selection or independent conclusion is denied | `Deny` with that policy finding. An unverified replay leaves the ordinary open-OR decision applicable. |
+| A supplied selection fails to bind | `Invalid / SelectionMismatch`, including mixed selection inputs. |
+| Either input exceeds a ceiling | Incomplete `Unknown / LimitExceeded`. Unavailable binding remains unresolved. Independently disproved binding and applicable denials retain precedence and incomplete status. |
+| The comparison remains unresolved | `Review / SourceConflict`, with the structural relationship available separately. |
+| The ordinary evaluations yield different remaining decisions | Prefer `Review`, then `Unknown`, then `Conditional`, then `Allow`. Prefer the active declaration's finding on a tie. |
+
+Each source retains its ordinary policy tree. The result exposes all known
+presence hits and contributing causes alongside the decisive finding. An unknown
+profile yields `ProfileUnconfigured` in its admitted source evaluations.
+Applicable global presence rules still contribute their own findings.
+Policy completeness tracks admitted work
+independently of agreement.
+
+Effective actions come from the original declaration's active route. A verified
+choice removes that OR's action. Remaining open choices and notice requirements
+retain their original spans. An unresolved comparison, rejected selection,
+presence ban or incomplete evaluation suppresses effective advice even when an
+ordinary denial takes precedence. Independent mandatory actions can remain
+alongside an ordinary denial. The replay's own actions remain available through
+`ReplayEvaluation`.
+
+## CycloneDX evidence precedence
+
+Schema 1 and schema 2 with verification omitted or disabled use the original
+primary evaluation and observation comparison in `Analyze`. Combined evidence
+evaluation is enabled by the schema 2 preset or by detailed analysis with
+independently selected interpretation, whole-evidence presence or explicit replay.
+The adapter uses the same structural comparison and replay rules for eligible
+field pairs and records every contributing field by JSON Pointer.
+
+| First applicable fact | Effective CycloneDX outcome |
+| --- | --- |
+| A configured presence rule matches in the primary, eligible pair or additional scanned fields | `Deny / ProhibitedPresence`. Check the paired declaration before the conclusion and retain all hits at their original spans. Whole-evidence checking extends the scan to the other primary and observed fields in projection order. |
+| The primary license or an applicable route of the eligible declaration is denied | Preserve the denial at its original field pointer, including when comparison or binding remains unresolved. Readable fields in a structurally eligible pair can contribute mandatory denials even when the other field exceeds a budget. A denial in an unrelated observation is independent evidence. |
+| The primary field is invalid or a supplied selection fails to bind | Preserve the invalid finding with its original reason. |
+| Required evidence work exceeds a budget | Incomplete `Unknown / LimitExceeded`. An independent denial or invalidity still wins with incomplete coverage. The requested source remains fixed. |
+| Disagreement, malformed evidence or a failed correction check remains | Review with the contributing causes. Structural ambiguity and a missing compound binding are available on the comparison when an eligible pair was fully evaluated. |
+| The relationship is verified or comparison is unnecessary | Use the applicable ordinary result. For a verified pair evaluate the active declaration and the primary conclusion, retaining the stricter result. |
+
+Presence uses a complete SPDX parse even when an ID slot or a sibling member is
+malformed. Names contribute through explicit name rules. Unreadable expressions,
+paths and URLs provide no SPDX parse for a presence hit. The evidence model retains
+both source-field validity and scan coverage. A matching correction verifies
+the correction claim independently of the distribution result.
+
+The decisive cause locates the relevant field, collection or component.
+`ComplianceEvaluation.SourceKey` locates the string for finding-tree spans.
+Each distinct fact at a JSON Pointer appears once in `Causes`, even when the
+adapter and comparison recompute it. Separate pointers, spans, selected routes
+and other differences in finding evidence remain visible.
+Effective actions use the active route and its own source coordinates. Rejected replay,
+incomplete work, unresolved evidence, a failed correction check and a presence ban
+suppress them even when a stronger decision wins. A normal denial can coexist
+with an independent mandatory action. A hypothetical comparison replay remains
+available for inspection through the detailed evidence.
+The ordinary schema 1 report retains its original action projection alongside
+a stronger denial. Detailed reports and CycloneDX aggregates use the occurrence's
+correction result when projecting advice for either schema.
+An occurrence with unfinished evidence work has no accepted comparison or effective
+advice. Fully evaluated occurrences keep their local outcomes if a later document
+limit leaves the overall report incomplete.
+
+## Trusted corrections and aggregate coverage
+
+The schema 2 subject check reports the result of pinning the catalog bytes,
+matching the asserted source label, and finding an applicable rule separately.
+An unsupported kind, missing identity, invalid version, no match or multiple
+matches cannot establish applicability. The correction status additionally
+checks the claimed rule and concluded license. The result carries no
+distribution decision. In CycloneDX the correction status is available beside
+the decision, including when a denial or invalid input takes precedence.
+
+Aggregation groups the final decision, reason, completeness and role under
+the original exact policy and profile. Its action counts reflect the evaluated
+actions, including any suppression. A selected subset can contain only allowed
+outcomes while its source report has unknown totals or incomplete evaluation.
+Use both the coverage and the selected decisions when interpreting that subset.

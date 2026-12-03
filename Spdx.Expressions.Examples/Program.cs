@@ -2,7 +2,7 @@ using System;
 
 namespace Spdx.Expressions.Examples {
     static class Program {
-        const string UnknownScenario = "Choose quick-start, license-field, inspect-license-field, syntax-error, unknown-id, reference, resolve-references, deprecated, source-spans, formatting, canonical-casing, diagnostic-budget, diagnostic-report, exception-kind, parse-limit, cancellation, load-memory, load-stream, enumerate-nodes, or inspect-structure.";
+        const string UnknownScenario = "Choose quick-start, license-field, inspect-license-field, syntax-error, unknown-id, reference, resolve-references, deprecated, source-spans, formatting, canonical-casing, diagnostic-budget, diagnostic-report, exception-kind, parse-limit, recheck-limit, cancellation, load-memory, load-stream, enumerate-nodes, or inspect-structure.";
         static int Main(string[] args) {
             string scenario = args.Length == 0 ? "quick-start" : args[0];
             if(args.Length > 1) {
@@ -54,6 +54,9 @@ namespace Spdx.Expressions.Examples {
                     break;
                 case "parse-limit":
                     ParseLimit();
+                    break;
+                case "recheck-limit":
+                    RecheckLimit();
                     break;
                 case "cancellation":
                     Cancellation();
@@ -235,6 +238,22 @@ namespace Spdx.Expressions.Examples {
             Console.WriteLine($"Expression available: {parsed.Expression is not null}");
             foreach(var diagnostic in parsed.Diagnostics)
                 Console.WriteLine(diagnostic.Code);
+            #endregion
+        }
+        static void RecheckLimit() {
+            #region recheck-limit
+            var parsed = SpdxExpressionParser.Parse(" MIT OR ISC ").Expression!;
+            var diagnostic = SpdxExpressionParser.CheckLimits(parsed, new() { MaxTokens = 2 })!;
+            var limit = diagnostic.Limit!;
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new {
+                diagnostic.Code,
+                Kind = limit.Kind.ToString(),
+                limit.Limit,
+                limit.Observed,
+                Measurement = limit.Measurement.ToString(),
+                limit.Span.Start,
+                limit.Span.Length
+            }));
             #endregion
         }
         static void Cancellation() {

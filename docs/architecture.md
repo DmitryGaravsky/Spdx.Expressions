@@ -8,9 +8,12 @@ consume the library through its public API; their models and release processes a
 Nullable field ──→ Read ──→ Missing / Empty / None / NoAssertion
                       └──→ original string passed to Parse for expression or failure
 
-Source string ──→ Parse ──→ immutable AST + source/spans
+Source string ──→ Parse ──→ immutable AST + source/spans + budget measurements
                       │              │
                       │              ├──→ EnumerateNodes / Walk ──→ original nodes
+                      │              │
+                      │              ├──→ CheckLimits ←── new parser budgets
+                      │              │               └──→ limit diagnostic or null
                       │              │
                       │              ├──→ Format ──→ deterministic spacing
                       │              ├──→ FormatCanonicalCasing ←── explicit immutable registry
@@ -40,7 +43,7 @@ Selected bytes/streams ──→ bounded acquisition and schema checks ───
 | Spdx.Expressions/Data | Exact upstream source bytes, provenance and notices |
 | Spdx.Expressions.Tests | Independent NUnit fixtures |
 | Spdx.Expressions.Examples | Runnable public-API scenarios with documented output |
-| Spdx.Compliance | Distribution policy, decision trees, action summaries and CycloneDX 1.6 analysis |
+| Spdx.Compliance | Distribution policy, structural conclusion comparison, decision trees, route availability, categories, correction verification, actions and occurrence aggregation |
 | Spdx.Compliance.Tests | Policy, decision, evidence and per-occurrence regression tests |
 | Spdx.Compliance.Examples | Runnable policy and CycloneDX example used by the isolated package consumer |
 | eng | Verification driver, process watchdog and external package consumer |
@@ -58,6 +61,8 @@ constructor. Parse, ordinary Format and AST traversal work independently of the 
 Validation and opt-in canonical casing each use their explicitly supplied registry.
 
 Parser recursion is bounded by explicit group depth; operator chains are flat lists.
+Successful parses retain exact budget measurements inline with the original source and
+root. CheckLimits compares those measurements with the supplied options in constant time.
 Enumeration projects entry frames from the explicit stack shared with validation and
 formatting. The walker dispatches the same nodes to typed callbacks. Diagnostic storage
 never limits occurrence collection or changes error/reference flags. Ordinary Format
@@ -94,16 +99,56 @@ Spdx.Expressions APIs and keeps policy, CycloneDX and correction models out of t
 parser assembly.
 
 ```text
-CycloneDX 1.6 JSON ──→ component occurrences ──→ component license decisions
-                               │                            ↑
-                               └──→ correction check       │
-                                     ↑                      │
-External policy + pinned catalog ────┴──→ policy snapshot ──┘
+CycloneDX 1.6 JSON ──→ component occurrences ──→ bounded license source projection
+   │                                                       │
+   └──→ correction assertion                              ├──→ additional presence ───┐
+          │                                                └──→ eligible expression pair │
+          │                                                               │             │
+Pinned catalog + assertion + trusted subject                             ↓             │
+                        │                                 comparison and source-bound OR replay
+                        ↓                                                 │             │
+                 correction evidence            both policy trees and pair presence checks
+                        │                                                 │             │
+                        └──→ shared decision resolution ←─────────────────┴─────────────┘
+                                        ↑       │
+Direct conclusion evaluation ──────────┘       ├──→ decisive fact, tree source and advice eligibility
+                                                │
+Source-identified evaluations ──────────────────┴──→ effective occurrence aggregation and coverage
+
+Single declaration ──→ ordinary finding tree ──→ route availability ──→ verified route
+                                                       │                 or ranked recommendation
+                                                       └──→ category projection
+                                                                    ↑
+                                                original syntax + exact category rules
 
 Spdx.Compliance ──→ Spdx.Expressions (field reader, catalogue, reference context)
                  └→ NuGet.Versioning (package versions and selectors)
 ```
 
-The same distribution rules evaluate single expressions and component declarations.
-Correction verification runs against the original component data and travels beside
-the policy decision in a component report.
+The same distribution rules evaluate single expressions, original conclusion sources
+and component declarations. One decision resolver combines applicable ordinary
+findings with evidence from presence, binding, comparison, coverage and correction
+checks. It returns the decisive fact, the owner of the source tree and the active
+route with its advice eligibility. CycloneDX determines pair roles from field shapes
+and acknowledgements independently of admission, and supplies collection and
+component findings in their original JSON Pointer coordinates.
+The registry identity is available on an ordinary policy evaluation.
+The single-declaration analysis computes availability from ordinary findings and
+verifies each proposed batch by replay against the original parse and context.
+Schema 2 aliases supply effective terms to policy evaluation and presence checks.
+Comparison and replay continue to operate on original syntax. The category
+projection combines exact rule matches with the original occurrence tree and
+local availability, retaining branches outside the requested route scope.
+Correction verification checks a pinned catalog against either the original
+NuGet component data or a trusted subject supplied for a declared kind. Its
+evidence travels beside the distribution decision. The optional CycloneDX evidence
+projection preserves exact per-field JSON Pointers and coverage while sharing the
+field reader, expression evaluator, presence traversal and conclusion comparison.
+Equivalent computed facts share one `Causes` entry per pointer. Different
+spans, source pointers and policy evidence remain independent.
+In-memory projection metadata follows the published finding
+through evaluation copies and reconstruction. The standalone conclusion result
+uses the same effective evaluation for action projection and aggregation.
+Aggregation applies an occurrence filter and groups the existing outcomes and
+action projections by exact policy and profile. Projection and evaluation
+coverage remain visible even for an empty selection.

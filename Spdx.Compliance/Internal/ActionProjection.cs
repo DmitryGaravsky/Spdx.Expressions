@@ -6,20 +6,25 @@ using Spdx.Expressions;
 namespace Spdx.Compliance {
     sealed class ActionProjection(CancellationToken token) {
         static readonly ComplianceActionSummary Empty = new([], []);
-        readonly ImmutableArray<ComplianceAction>.Builder current = ImmutableArray.CreateBuilder<ComplianceAction>();
-        readonly ImmutableArray<ComplianceBranchCondition>.Builder contingent = ImmutableArray.CreateBuilder<ComplianceBranchCondition>();
+        readonly List<ProjectedAction> steps = new();
+        readonly Dictionary<(string? Delivery, string Path, string Digest), SharedNoticeAction> notices = new();
         readonly List<OrSelection> path = new();
         internal static ComplianceActionSummary Project(ComplianceEvaluation evaluation, CancellationToken token) {
             token.ThrowIfCancellationRequested();
-            var finding = evaluation.Finding;
-            if(!evaluation.IsComplete || finding.Decision is ComplianceDecision.Invalid or ComplianceDecision.Unknown ||
-                !finding.ConflictingObservations.IsEmpty ||
-                finding.Reason is ComplianceReason.ProhibitedPresence or ComplianceReason.SourceConflict or ComplianceReason.CorrectionMismatch)
+            if(evaluation.ActionFinding is not { } finding)
                 return Empty;
             var projection = new ActionProjection(token);
             projection.Visit(finding);
             token.ThrowIfCancellationRequested();
-            return new(projection.current.ToImmutable(), projection.contingent.ToImmutable());
+            return projection.Finish();
+        }
+        internal static bool IsSuppressed(ComplianceEvaluation evaluation) {
+            var finding = evaluation.Finding;
+            var projection = evaluation.MatchingProjection;
+            return (finding.Projection is not null && projection is not { SuppressActions: false, WasComplete: true }) ||
+                !evaluation.IsComplete ||
+                finding.Decision is ComplianceDecision.Invalid or ComplianceDecision.Unknown || !finding.ConflictingObservations.IsEmpty ||
+                finding.Reason is ComplianceReason.ProhibitedPresence or ComplianceReason.SourceConflict or ComplianceReason.CorrectionMismatch;
         }
         void Visit(ComplianceFinding finding) {
             token.ThrowIfCancellationRequested();
@@ -38,6 +43,16 @@ namespace Spdx.Compliance {
                         Add(new(ComplianceActionKind.VerifyNotice, finding, []));
                     else if(finding is { Reason: ComplianceReason.CorrectionUnconfirmed, PendingCorrectionId: not null })
                         Add(new(ComplianceActionKind.ConfirmCorrection, finding, []));
+                    if(finding.NoticeRequirements is { } requirements) {
+                        ImmutableArray<OrSelection>? choices = null;
+                        foreach(var requirement in requirements) {
+                            token.ThrowIfCancellationRequested();
+                            if(requirement.Status != ComplianceReason.NoticeUnverified)
+                                continue;
+                            choices ??= [.. path];
+                            AddNotice(finding, requirement, choices.Value);
+                        }
+                    }
                     break;
             }
         }
@@ -63,10 +78,53 @@ namespace Spdx.Compliance {
             }
         }
         void Add(ComplianceAction action) {
-            if(path.Count == 0)
-                current.Add(action);
-            else
-                contingent.Add(new([.. path], action));
+            steps.Add(new([.. path], action, null));
+        }
+        void AddNotice(ComplianceFinding finding, NoticeRequirementFinding requirement, ImmutableArray<OrSelection> choices) {
+            var notice = requirement.Notice;
+            var key = (notice.Delivery, notice.File, notice.ExpectedSha256);
+            if(!notices.TryGetValue(key, out var shared)) {
+                shared = new();
+                notices.Add(key, shared);
+            }
+            bool first = shared.Sources.Count == 0;
+            bool firstCurrent = choices.IsEmpty && !shared.HasCurrent;
+            shared.Sources.Add(new(finding, requirement, choices));
+            if(firstCurrent)
+                shared.HasCurrent = true;
+            if(first || firstCurrent) {
+                var actionFinding = finding with {
+                    Notice = notice,
+                    Reason = ComplianceReason.NoticeUnverified,
+                    Decision = ComplianceDecision.Conditional
+                };
+                steps.Add(new(choices, new(ComplianceActionKind.VerifyNotice, actionFinding, []), shared));
+            }
+        }
+        ComplianceActionSummary Finish() {
+            var current = ImmutableArray.CreateBuilder<ComplianceAction>();
+            var contingent = ImmutableArray.CreateBuilder<ComplianceBranchCondition>();
+            foreach(var step in steps) {
+                token.ThrowIfCancellationRequested();
+                var action = step.Action;
+                bool active = step.Choices.IsEmpty;
+                if(step.Shared is { } shared) {
+                    if(!active && shared.HasCurrent)
+                        continue;
+                    action = action with { NoticeSources = shared.Sources.ToImmutable() };
+                }
+                if(active)
+                    current.Add(action);
+                else
+                    contingent.Add(new(step.Choices, action));
+            }
+            return new(current.ToImmutable(), contingent.ToImmutable());
+        }
+        readonly record struct ProjectedAction(ImmutableArray<OrSelection> Choices, ComplianceAction Action, SharedNoticeAction? Shared);
+        sealed class SharedNoticeAction {
+            internal ImmutableArray<ComplianceNoticeActionSource>.Builder Sources { get; } =
+                ImmutableArray.CreateBuilder<ComplianceNoticeActionSource>();
+            internal bool HasCurrent { get; set; }
         }
     }
 }
