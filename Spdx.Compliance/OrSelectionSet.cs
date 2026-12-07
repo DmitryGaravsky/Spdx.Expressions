@@ -52,11 +52,13 @@ namespace Spdx.Compliance {
             var entries = Bind(expression, cancellationToken);
             return entries is null ? null : OrSelectionApplication.Create(expression, entries, cancellationToken);
         }
-        internal Dictionary<(int Start, int Length), int>? Bind(SpdxParsedExpression expression, CancellationToken token) {
+        internal Dictionary<(int Start, int Length), int>? Bind(SpdxParsedExpression expression, CancellationToken token,
+            EvidenceBudget? budget = null) {
             token.ThrowIfCancellationRequested();
             if(!string.Equals(SourceText, expression.SourceText, StringComparison.Ordinal))
                 return null;
             token.ThrowIfCancellationRequested();
+            budget?.TakeWork(Selections.Length);
             var entries = new Dictionary<(int, int), int>(Selections.Length);
             foreach(var selection in Selections) {
                 token.ThrowIfCancellationRequested();
@@ -64,7 +66,7 @@ namespace Spdx.Compliance {
                     return null;
             }
             // Any unmatched entry was inactive, had no OR at its exact span, or had an invalid operand index.
-            int matched = entries.Count == 0 ? 0 : CountActive(expression.Root, entries, token);
+            int matched = entries.Count == 0 ? 0 : CountActive(expression.Root, entries, token, budget);
             token.ThrowIfCancellationRequested();
             return matched == entries.Count ? entries : null;
         }
@@ -88,19 +90,20 @@ namespace Spdx.Compliance {
             }
             return selected is int operand ? new(or.Span, operand) : null;
         }
-        static int CountActive(SpdxExpressionNode node, Dictionary<(int, int), int> entries, CancellationToken token) {
+        static int CountActive(SpdxExpressionNode node, Dictionary<(int, int), int> entries, CancellationToken token, EvidenceBudget? budget) {
             token.ThrowIfCancellationRequested();
+            budget?.TakeWork(span: node.Span);
             switch(node) {
                 case SpdxGroupExpression group:
-                    return CountActive(group.Inner, entries, token);
+                    return CountActive(group.Inner, entries, token, budget);
                 case SpdxAndExpression and:
                     int count = 0;
                     foreach(var operand in and.Operands)
-                        count += CountActive(operand, entries, token);
+                        count += CountActive(operand, entries, token, budget);
                     return count;
                 case SpdxOrExpression disjunction when entries.TryGetValue((disjunction.Span.Start, disjunction.Span.Length),
                     out int index) && (uint)index < (uint)disjunction.Operands.Count:
-                    return 1 + CountActive(disjunction.Operands[index], entries, token);
+                    return 1 + CountActive(disjunction.Operands[index], entries, token, budget);
                 default:
                     return 0;
             }

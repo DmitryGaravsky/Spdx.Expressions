@@ -187,10 +187,8 @@ namespace Spdx.Compliance {
                 Dictionary<(int Start, int Length), int>? entries) {
                 if(primary?.Unavailable == true)
                     return primary.Evaluation ?? ComplianceEngine.Result(policy, unselected, null, new(Unknown, LimitExceeded), complete: false);
-                if(entries is not null && primary?.Comparable is { } syntax && policy.Rules.GetProfile(context.Profile) is { } profile) {
-                    var evaluator = new ExpressionEvaluation(policy, profile, primaryContext, syntax, token);
-                    return ComplianceEngine.Result(policy, primaryContext, term.Text, evaluator.RunBound(entries));
-                }
+                if(entries is not null && primary?.Comparable is { } syntax && policy.Rules.GetProfile(context.Profile) is { } profile)
+                    return ComplianceEngine.EvaluateBoundExpression(syntax, policy, profile, primaryContext, entries, token);
                 return EvaluateSource(term, primary?.Field, primaryContext);
             }
             DecisionFact? PairConflict(ConclusionEvaluation comparison, ProjectedSource observed, bool hasContextChoice) {
@@ -237,11 +235,8 @@ namespace Spdx.Compliance {
                 else if(source.Term is { Kind: TermKind.Name, Text: { } name } && !source.Unavailable &&
                     policy.Rules.Names.TryGetValue(name, out var rule) && rule.License is { } target && !IsFileReference(name)) {
                     var rewrite = policy.Rules.Terms.Rewrite(new(target));
-                    foreach(var (key, _) in rewrite.PresenceTerms()) {
-                        if(!prohibited.Contains(key))
-                            continue;
-                        var finding = ExpressionEvaluation.PresenceFinding(rewrite, key, prohibited.Global.Contains(key))
-                            with { Operand = name, AliasTarget = target };
+                    foreach(var (match, key, _) in prohibited.Find(rewrite, token)) {
+                        var finding = match with { Operand = name, AliasTarget = target };
                         var hit = Record(new(source.Pointer, finding, name, key));
                         first ??= hit;
                     }

@@ -22,9 +22,10 @@ embedded catalogue is v3.29.0. These versions are independent of the package ver
 Source: [DmitryGaravsky/Spdx.Expressions](https://github.com/DmitryGaravsky/Spdx.Expressions).
 
 For component-level distribution policy and CycloneDX 1.6 analysis, see the separate
-[Spdx.Compliance 0.3.0 package](docs/compliance.md). It can replay recorded choices
-at their original license fields, retain presence bans and other blockers, and
-aggregate effective decisions and actions with their source coordinates. Its
+[Spdx.Compliance 0.4.0 package](docs/compliance.md). It evaluates a primary declaration,
+an optional designated conclusion and additional attributed observations as one
+[evidence set](docs/compliance-evidence.md). Policy decisions and aggregate reports
+retain source coordinates, coverage and action eligibility. Its
 [residual review query](docs/compliance.md#report-residual-review-concerns) reports
 classified source occurrences after choice binding and local route pruning.
 
@@ -181,6 +182,7 @@ for syntax errors and truncated validation diagnostics.
 | [Usage and examples](docs/usage.md) | NuGet and local setup, runnable scenarios and expected output |
 | [API guide](docs/api.md) | Operations, result flags, AST and source evidence |
 | [Component license policy](docs/compliance.md) | Install Spdx.Compliance, evaluate declarations and analyze CycloneDX components |
+| [License evidence sets](docs/compliance-evidence.md) | Evaluate attributed sources together and inspect coverage, causes and limits |
 | [Decision semantics](docs/compliance-decisions.md) | AND and OR outcomes, current actions and conditions on alternative branches |
 | [Syntax reference](docs/syntax.md) | Grammar policies, diagnostic codes, limits and cancellation |
 | [Catalogues](docs/catalogue.md) | Embedded snapshot, caller-selected schema, lookup and dataset identity |

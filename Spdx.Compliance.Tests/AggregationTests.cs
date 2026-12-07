@@ -177,6 +177,27 @@ namespace Spdx.Compliance.Tests {
             Assert.That((action.Action.Span?.Start, action.Action.Span?.Length), Is.EqualTo((7, 10)));
             Assert.That(accepted.GetActionSummary().CurrentActions.Single().Span, Is.EqualTo(action.Action.Span));
         }
+        [Test]
+        public void IdenticalDenialsWithDifferentCompletenessHaveSeparateOutcomeBuckets() {
+            const string text = "GPL-3.0-only AND OFL-1.1";
+            var policy = Fixtures.Policy();
+            var declaration = Source("declared", text);
+            var exact = ComplianceEngine.EvaluateConclusion(declaration, Source("concluded", text), policy);
+            var limited = ComplianceEngine.EvaluateConclusion(declaration, Source("concluded", text.PadRight(201)), policy);
+            var aggregate = ComplianceAggregator.Aggregate([exact.ToOccurrence("complete"), limited.ToOccurrence("incomplete")]);
+            Assert.That(aggregate.TotalOccurrenceCount, Is.EqualTo(2));
+            Assert.That(aggregate.IsComplete, Is.False);
+            var group = aggregate.Policies.Single();
+            Assert.That(group.Outcomes.Select(item => (item.Decision, item.Reason, item.IsComplete, item.Occurrences.Single().Source)),
+                Is.EqualTo(new[] { (ComplianceDecision.Deny, ComplianceReason.AndDenied, true, "complete"),
+                    (ComplianceDecision.Deny, ComplianceReason.AndDenied, false, "incomplete") }));
+            Assert.That(group.Outcomes[1].Occurrences.Single().Conclusion, Is.SameAs(limited));
+            var action = group.Actions.Single().Current.Single();
+            Assert.That(action.Occurrence.Conclusion, Is.SameAs(exact));
+            Assert.That(action.Occurrence.Evaluation.ActionSourceKey, Is.EqualTo("declared"));
+            Assert.That((action.Action.Kind, action.Action.Span?.Start, action.Action.Span?.Length),
+                Is.EqualTo((ComplianceActionKind.VerifyNotice, 17, 7)));
+        }
         [TestCase(1, CycloneDxIssueCode.FindingLimit, "/components/0")]
         [TestCase(2, CycloneDxIssueCode.FindingLimit, "/components/0/components/0")]
         public void ATruncatedReportCannotClaimATotalEvenWhenAllIncludedFindingsAllow(int limit, CycloneDxIssueCode issue, string pointer) {

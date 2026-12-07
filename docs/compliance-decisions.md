@@ -1,6 +1,6 @@
 # Stable decision semantics
 
-Contract revision 1 applies to ordinary license evaluations in Spdx.Compliance 0.1.0 through 0.3.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
+Contract revision 1 applies to ordinary license evaluations in Spdx.Compliance 0.1.0 through 0.4.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
 
 Starting with 0.2.0, `EvaluateParsed` applies these rules to an admitted original syntax
 tree. `OrSelectionSet.ApplySelections` uses the same validation for exact selection
@@ -202,7 +202,7 @@ sets over the tree without enumerating combinations of independent choices.
 
 ## Residual review semantics
 
-`GetReviewConcerns` in 0.3.0 is a separate, optional projection for one
+`GetReviewConcerns` (introduced in 0.3.0) is a separate, optional projection for one
 admitted declaration. The [review API](compliance.md#report-residual-review-concerns)
 describes the options, result and source coordinates. Existing category results keep
 their route scope and comparison rules.
@@ -247,7 +247,7 @@ The original evaluation still supplies the decision, obligations and replay evid
 ## Comparing and evaluating a conclusion
 
 The combined decision contract below was introduced for `EvaluateConclusion` in 0.2.0
-and applies in 0.3.0.
+and remains in effect in 0.4.0.
 Each input must be a successful parse. Field-less and malformed inputs can be
 handled through the ordinary field API. The combined operation checks each
 input against the policy's parser ceilings before traversing it.
@@ -356,3 +356,45 @@ the original exact policy and profile. Its action counts reflect the evaluated
 actions, including any suppression. A selected subset can contain only allowed
 outcomes while its source report has unknown totals or incomplete evaluation.
 Use both the coverage and the selected decisions when interpreting that subset.
+
+## Attributed license evidence precedence
+
+The following matrix applies to `ComplianceEngine.EvaluateEvidence` in
+Spdx.Compliance 0.4.0. It uses caller-designated primary and conclusion
+positions, and independently processes applicable additional observations.
+The [evidence guide](compliance-evidence.md) describes the contracts and
+source coordinates. Use the CycloneDX rules above for its report adapter.
+
+| First applicable fact | Effective outcome |
+| --- | --- |
+| A configured presence rule matches in an evaluated fixed or applicable additional source | `Deny / ProhibitedPresence`. Prefer the earliest matching evidence position and its first recorded hit. Presence includes discarded OR alternatives and takes precedence over ordinary policy and source barriers. |
+| A fixed input has a decisive ordinary denial | Preserve the denial, including from an accepted primary selection or an independently denied conclusion. Prefer the active primary when both fixed inputs deny. An ordinary denial in additional evidence remains an independent finding. |
+| A fixed input has a decisive invalid result, or the requested selection is known to have failed binding | Preserve the invalid finding or report `Invalid / SelectionMismatch`. Prefer the earliest fixed position, and prefer that field's own invalidity over a binding mismatch at the same position. A limit that prevents establishing a binding leaves it unavailable. |
+| A native or cumulative limit stopped required work, or source delivery or caller analysis is incomplete | `Unknown` with `LimitExceeded`, `EvidenceSourceIncomplete` or `EvidenceAnalysisIncomplete`, as attributed in the causes. An earlier row can win while coverage remains incomplete. |
+| A structural disagreement remains unresolved | `Review / SourceConflict`. This includes an unaccepted inferred selection or a differing comparable additional source. |
+| An additional source has unknown applicability | `Review / EvidenceApplicabilityUnknown`. |
+| Required interpretation remains unresolved | `Review / EvidenceUninterpreted`. This includes applicable uninterpreted material and structural comparison blocked by unverified reference scope. An applicable additional field that finished with unusable syntax retains its native finding and can contribute this review cause. |
+| No evidence barrier takes precedence | Keep the ordinary applicable primary or pair assessment. An accepted pair applies both the active declaration and the conclusion under the supplied policy. |
+
+The decisive cause is included in `Causes`. Within the same presence or
+review barrier class, prefer the earliest evidence position and the first
+recorded cause at that position. For exhaustion and caller completeness
+causes, prefer an indexed cause over request-level causes. Unknown policy
+profiles still allow admitted sources to be checked for global presence
+rules and input errors.
+
+Additional comparable sources compare with the original primary before any
+choice. Only an observed source can also agree with an accepted conclusion.
+An equal match on either available comparison resolves that source's
+structural concern. Otherwise unverified reference scope is an interpretation
+concern. A difference yields a conflict. Complete syntax in an invalid ID
+field can still supply presence facts, while its field error prevents
+agreement. Unknown applicability prevents scanning that additional source.
+Inapplicable sources contribute neither policy checks nor a barrier.
+
+Incomplete coverage, a presence denial, rejected binding or unresolved
+evidence suppresses effective advice even when an ordinary denial wins.
+A normal policy denial can still coexist with independent mandatory actions
+on the active route. The fixed assessment, independent source evaluations
+and any hypothetical replay retain their available evidence. Completion
+checks and action coordinates apply to the particular evaluation being used.

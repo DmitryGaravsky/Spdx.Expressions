@@ -112,6 +112,44 @@ namespace Spdx.Compliance.Tests {
                 Assert.That(strict.Evidence.Single().EffectiveCause.ProhibitedTerm, Is.EqualTo(Pair));
             }
         }
+        [Test]
+        public void RegisteredNameKeepsFirstPresenceHitInLegacyAndAllHitsInDetailedAnalysis() {
+            const string name = "Reviewed Name";
+            const string pointer = "/components/0/licenses/0/license/name";
+            var policy = Fixtures.Policy("""
+                {"schemaVersion":2,"id":"name-presence",
+                 "termAliases":{"GPL-2.0-with-classpath-exception":"GPL-2.0-only WITH Classpath-exception-2.0"},
+                 "globalProhibitions":["GPL-2.0-only WITH Classpath-exception-2.0","GPL-2.0-only","GPL-2.0-with-classpath-exception"],
+                 "namedLicenses":[{"names":["Reviewed Name"],"license":"GPL-2.0-with-classpath-exception"}]}
+                """);
+            using(var stream = Fixtures.Json("""
+                {"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"licenses":[{"license":{"name":"Reviewed Name"}}]}]}
+                """)) {
+                var legacy = CycloneDxComplianceAnalyzer.Analyze(stream, policy).Findings.Single().Evaluation;
+                Assert.That(legacy.SourceText, Is.EqualTo(name));
+                Assert.That(legacy.Finding.ProhibitedTerm, Is.EqualTo(Historical));
+                stream.Position = 0;
+                var detailed = CycloneDxComplianceAnalyzer.AnalyzeDetailed(stream, policy, new() { CheckAllEvidencePresence = true });
+                var evidence = detailed.Evidence.Single();
+                Assert.That(detailed.Report.Findings.Single().Evaluation.SourceText, Is.EqualTo(name));
+                Assert.That(evidence.EffectiveCause.Pointer, Is.EqualTo(pointer));
+                Assert.That(evidence.EffectiveCause.ProhibitedTerm, Is.EqualTo(Historical));
+                var hits = evidence.Causes.Where(cause => cause.Finding.Reason == ProhibitedPresence).ToArray();
+                Assert.That(hits.Select(cause => cause.ProhibitedTerm), Is.EqualTo(new[] { Historical, "GPL-2.0-only", Pair }));
+                Assert.That(hits.Select(cause => cause.Finding.ProhibitedTerm), Is.EqualTo(new[] { Historical, "GPL-2.0-only", Pair }));
+                Assert.That(hits.Select(cause => cause.Pointer), Is.All.EqualTo(pointer));
+                Assert.That(hits.Select(cause => cause.Finding.Operand), Is.All.EqualTo(name));
+                foreach(var finding in hits.Select(cause => cause.Finding).Prepend(legacy.Finding)) {
+                    Assert.That((finding.Decision, finding.Reason), Is.EqualTo((Deny, ProhibitedPresence)));
+                    Assert.That(finding.AliasTarget, Is.EqualTo(Historical));
+                    Assert.That(finding.TermAlias!.EffectiveTerm, Is.EqualTo(Pair));
+                    Assert.That(finding.Kind, Is.Null);
+                    Assert.That(finding.Span, Is.Null);
+                    Assert.That(finding.LicenseSpan, Is.Null);
+                    Assert.That(finding.ExceptionSpan, Is.Null);
+                }
+            }
+        }
         [TestCase(""" "deny":["GPL-2.0"], "termAliases":{"GPL-2.0":"MIT"} """, "GPL-2.0", ListedDeny)]
         [TestCase(""" "deny":["MIT"], "termAliases":{"GPL-2.0":"MIT"} """, "GPL-2.0", ListedDeny)]
         [TestCase(""" "denyExactPairs":["GPL-2.0 WITH LLVM-exception"], "termAliases":{"GPL-2.0":"MIT"} """, "GPL-2.0 WITH LLVM-exception", PairDenied)]

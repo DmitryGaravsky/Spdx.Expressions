@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using Spdx.Expressions;
+using static Spdx.Compliance.ComplianceDecision;
+using static Spdx.Compliance.ComplianceReason;
 
 namespace Spdx.Compliance {
     sealed record ProfileInput(string?[]? Allow, string?[]? Deny, string?[]? AllowExactPairs,
@@ -15,8 +17,24 @@ namespace Spdx.Compliance {
     readonly record struct PolicyPresence(FrozenSet<string> Global, FrozenSet<string> Local) {
         internal static PolicyPresence Empty => new(FrozenSet<string>.Empty, FrozenSet<string>.Empty);
         internal bool IsEmpty => Global.Count == 0 && Local.Count == 0;
-        internal bool Contains(string term) {
-            return Local.Contains(term) || Global.Contains(term);
+        internal IEnumerable<(ComplianceFinding Finding, string Term, bool OnOriginalLeft)> Find(TermRewrite rewrite,
+            CancellationToken token, EvidenceBudget? budget = null, SpdxSourceSpan? span = null) {
+            if(IsEmpty)
+                yield break;
+            foreach(var (key, onOriginalLeft) in rewrite.PresenceTerms()) {
+                token.ThrowIfCancellationRequested();
+                budget?.TakeWork(span: span);
+                bool global = Global.TryGetValue(key, out string? matched);
+                if(!global && !Local.TryGetValue(key, out matched))
+                    continue;
+                var finding = new ComplianceFinding(Deny, ProhibitedPresence);
+                if(global || rewrite.RuleTarget is not null || (rewrite.Original.Exception is not null && key == rewrite.Original.Text)) {
+                    // A budgeted caller receives the established match before projecting optional alias evidence.
+                    var alias = budget is null ? rewrite.Evidence() : null;
+                    finding = finding with { TermAlias = alias, ProhibitedTerm = matched };
+                }
+                yield return (finding, matched!, onOriginalLeft);
+            }
         }
     }
     sealed record PolicyProfile(FrozenSet<PolicyTerm> Allowed, FrozenSet<PolicyTerm> Denied,

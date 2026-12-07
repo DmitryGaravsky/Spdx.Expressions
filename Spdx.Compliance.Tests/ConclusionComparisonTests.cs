@@ -13,6 +13,8 @@ namespace Spdx.Compliance.Tests {
         [TestCase(" ((mit) AND (Apache-2.0 AND MIT))\r\n", "MIT AND apache-2.0 AND MIT", Equivalent)]
         [TestCase("(MIT OR (Apache-2.0 OR MIT))", "(MIT OR Apache-2.0) OR MIT", Equivalent)]
         [TestCase("MIT AND Apache-2.0", "Apache-2.0 AND MIT", Incompatible)]
+        [TestCase("(MIT OR ISC) AND Apache-2.0", "MIT OR (ISC AND Apache-2.0)", Incompatible)]
+        [TestCase("MIT OR Apache-2.0", "Apache-2.0 OR MIT", Incompatible)]
         [TestCase("MIT AND MIT", "MIT", Incompatible)]
         [TestCase("MIT OR MIT", "MIT", AmbiguousSelection)]
         [TestCase("((MIT) OR Apache-2.0) OR (MIT AND MIT)", "MIT", UniqueSelection)]
@@ -26,6 +28,8 @@ namespace Spdx.Compliance.Tests {
         [TestCase("MIT+ OR Apache-2.0", "MIT", Incompatible)]
         [TestCase("GPL-2.0-only WITH Classpath-exception-2.0 OR Apache-2.0", "GPL-2.0-only", Incompatible)]
         [TestCase("GPL-2.0-only WITH Classpath-exception-2.0 OR Apache-2.0", "gpl-2.0-only WITH classpath-exception-2.0", UniqueSelection)]
+        [TestCase("GPL-2.0-only WITH Classpath-exception-2.0", "GPL-2.0-or-later WITH Classpath-exception-2.0", Incompatible)]
+        [TestCase("GPL-2.0-only WITH Classpath-exception-2.0", "GPL-2.0-only WITH LLVM-exception", Incompatible)]
         [TestCase("GPL-2.0-only WITH Unknown-Exception OR Apache-2.0", "gpl-2.0-only WITH unknown-exception", Incompatible)]
         [TestCase("Unknown-Term OR MIT", "Unknown-Term", UniqueSelection)]
         [TestCase("Unknown-Term OR MIT", "unknown-term", Incompatible)]
@@ -52,6 +56,20 @@ namespace Spdx.Compliance.Tests {
             var result = ComplianceEngine.CompareConclusion(declaration, conclusion, SpdxLicenseRegistry.Default);
             Assert.That(result.Relationship, Is.EqualTo(expected));
             Assert.That(result.InferredSelection, expected == UniqueSelection ? Is.Not.Null : Is.Null);
+        }
+        [TestCase("Doc", "DocumentRef-Target:LicenseRef-X WITH llvm-exception", Equivalent, ConclusionOriginalMatch.Equal)]
+        [TestCase("doc", "DocumentRef-Target:LicenseRef-X WITH llvm-exception", ReferenceScopeUnverified,
+            ConclusionOriginalMatch.ReferenceScopeUnverified)]
+        [TestCase("doc", "DocumentRef-Target:LicenseRef-X WITH Classpath-exception-2.0", Incompatible, ConclusionOriginalMatch.Different)]
+        [TestCase("Doc", "DocumentRef-target:LicenseRef-X WITH llvm-exception", Incompatible, ConclusionOriginalMatch.Different)]
+        public void ReferencePairsCompareExceptionAndOrdinalScopeIndependently(string scope, string text,
+            ConclusionRelationship relationship, ConclusionOriginalMatch original) {
+            var declaration = Source("declared", "DocumentRef-Target:LicenseRef-X WITH LLVM-exception", "Doc");
+            var conclusion = Source("concluded", text, scope);
+            var result = ComplianceEngine.CompareConclusion(declaration, conclusion, SpdxLicenseRegistry.Default);
+            Assert.That(result.OriginalMatch, Is.EqualTo(original));
+            Assert.That(result.Relationship, Is.EqualTo(relationship));
+            Assert.That(result.InferredSelection, Is.Null);
         }
         [Test]
         public void UsesTheCallerRegistryForBothCatalogueRoles() {
@@ -140,6 +158,27 @@ namespace Spdx.Compliance.Tests {
                 Assert.That(result.InferredSelection, Is.Null);
                 Assert.That(result.Residual, Is.Null);
             }
+        }
+        [TestCase("Declared", "MIT OR ISC", ExplicitSelection)]
+        [TestCase("declared", "MIT OR ISC", SelectionRejected)]
+        [TestCase("Declared", "mit OR ISC", SelectionRejected)]
+        public void AnEmptyBatchStillBindsToTheExactSourceAndKeepsItsChoiceOpen(string key, string text,
+            ConclusionRelationship relationship) {
+            var declaration = Source("Declared", "MIT OR ISC");
+            var conclusion = Source("concluded", "(mit OR ISC)");
+            var batch = Selection(key, text);
+            var result = ComplianceEngine.CompareConclusion(declaration, conclusion, SpdxLicenseRegistry.Default, batch);
+            Assert.That(result.OriginalMatch, Is.EqualTo(ConclusionOriginalMatch.Equal));
+            Assert.That(result.Relationship, Is.EqualTo(relationship));
+            Assert.That(result.SuppliedSelection, Is.SameAs(batch));
+            Assert.That(result.InferredSelection, Is.Null);
+            if(relationship == SelectionRejected) {
+                Assert.That(result.Residual, Is.Null);
+                return;
+            }
+            Assert.That(result.Residual!.Root.Original, Is.SameAs(declaration.Expression.Root));
+            Assert.That(result.Residual.OpenChoices.Single(), Is.SameAs(declaration.Expression.Root));
+            Assert.That(result.Residual.FormatResidual(), Is.EqualTo("MIT OR ISC"));
         }
         [Test]
         public void ComparesFlatChainsAndIndependentChoicesWithoutEnumeratingProducts() {

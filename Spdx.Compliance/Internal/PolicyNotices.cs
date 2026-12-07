@@ -75,16 +75,20 @@ namespace Spdx.Compliance {
                 }
             }
         }
-        internal ComplianceFinding? Evaluate(PolicyTerm term, NoticeDelivery? delivery, CancellationToken token) {
+        internal ComplianceFinding? Evaluate(PolicyTerm term, NoticeDelivery? delivery, CancellationToken token,
+            EvidenceBudget? budget, SpdxSourceSpan? span) {
             if(!byTerm.TryGetValue(term, out var requirements))
                 return null;
+            token.ThrowIfCancellationRequested();
+            budget?.TakeWork(requirements.Length, span);
             var details = ImmutableArray.CreateBuilder<NoticeRequirementFinding>(requirements.Length);
             var strongest = NoticeVerified;
-            string effective = term.Text;
+            string effective = term.ProjectText(budget, span);
             foreach(var requirement in requirements) {
                 token.ThrowIfCancellationRequested();
                 var (evidence, status) = Check(requirement.File, requirement.Sha256, delivery);
-                details.Add(new(requirement.ConfiguredTerm.Text, effective, evidence, status));
+                string configured = requirement.ConfiguredTerm == term ? effective : requirement.ConfiguredTerm.ProjectText(budget, span);
+                details.Add(new(configured, effective, evidence, status));
                 if(Rank(status) > Rank(strongest))
                     strongest = status;
             }

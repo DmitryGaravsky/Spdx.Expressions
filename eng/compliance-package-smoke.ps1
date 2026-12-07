@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$Ver
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . "$PSScriptRoot/Invoke-Checked.ps1"
+. "$PSScriptRoot/Documentation.ps1"
 $root = Split-Path $PSScriptRoot -Parent
 $Version = & "$PSScriptRoot/get-version.ps1" -Version $Version
 if (-not $ExpressionsVersion) { $ExpressionsVersion = & "$PSScriptRoot/get-version.ps1" }
@@ -40,7 +41,7 @@ $dependencies = [Security.SecurityElement]::Escape($DependencySource)
 "@ | Set-Content -Encoding utf8 "$workspace/NuGet.Config"
 Copy-Item -LiteralPath "$root/global.json" -Destination $workspace
 $examples = "$root/Spdx.Compliance.Examples"
-Copy-Item -LiteralPath "$examples/Program.cs", "$examples/EvidenceExample.cs", "$examples/ReviewExample.cs" -Destination $workspace
+Copy-Item -LiteralPath "$examples/Program.cs", "$examples/EvidenceExample.cs", "$examples/EvidenceSetExample.cs", "$examples/ReviewExample.cs" -Destination $workspace
 @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -83,6 +84,16 @@ try {
     try { $specification = [Xml.Linq.XDocument]::Load($stream) }
     finally { $stream.Dispose() }
     $namespace = $specification.Root.Name.Namespace
+    $metadata = $specification.Root.Element($namespace + 'metadata')
+    if ($metadata.Element($namespace + 'readme').Value -cne 'README.md') {
+        throw 'The Compliance package must designate README.md as its package readme.'
+    }
+    $stream = $archive.GetEntry('README.md').Open()
+    try { $readmeHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
+    finally { $stream.Dispose() }
+    if ($readmeHash -cne (Get-FileHash -LiteralPath "$root/Spdx.Compliance/README.md").Hash) {
+        throw 'The packed Compliance README differs from the source file.'
+    }
     $groups = @($specification.Descendants($namespace + 'group'))
     if ($groups.Count -ne 1 -or $groups[0].Attribute('targetFramework').Value -cne 'net10.0') {
         throw 'Expected one dependency group for net10.0 in the Compliance package.'
@@ -102,6 +113,7 @@ try {
 finally { $archive.Dispose() }
 if ((Get-FileHash -LiteralPath $assembly).Hash -cne $dllHash) { throw 'Consumer DLL differs from the candidate.' }
 Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll') -LogBase "$output/run"
+Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--evidence') -LogBase "$output/evidence-set"
 Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--json') -LogBase "$output/evidence"
 $json = Get-Content -LiteralPath "$output/evidence.stdout.log" -Raw | ConvertFrom-Json
 if ($json.Verified.Reason -cne 'ChoiceAllowed' -or $json.Strict.Reason -cne 'ProhibitedPresence' -or
@@ -138,6 +150,28 @@ $expectedCollision = $expectedCollision.Replace("`r`n", "`n")
 if (-not $reviewOutput.Contains("`n$expectedCollision`n", [StringComparison]::Ordinal)) {
     throw 'The packaged review example did not distinguish group kinds and JSON-escaped category IDs.'
 }
+# Compile the documented programs alone against the same isolated package.
+$snippet = [IO.Directory]::CreateDirectory("$workspace/snippet").FullName
+Copy-Item -LiteralPath "$workspace/Consumer.csproj" -Destination $snippet
+$options.WorkingDirectory = $snippet
+Invoke-Checked @options -Arguments @('restore', 'Consumer.csproj', '--configfile', "$workspace/NuGet.Config", '--no-http-cache', '-p:NuGetAudit=false') -LogBase "$output/snippet-restore"
+$count = 0
+foreach ($file in 'Spdx.Compliance/README.md', 'docs/compliance-evidence.md') {
+    $programs = @(Get-DocumentExamples -Root $root -Files $file)
+    if ($programs.Count -eq 0) { throw "Expected a runnable example in $file." }
+    foreach ($example in $programs) {
+        [IO.File]::WriteAllText("$snippet/Program.cs", $example.Code)
+        $log = "$output/snippet-$($example.Name)"
+        Invoke-Checked @options -Arguments @('build', 'Consumer.csproj', '-c', 'Release', '--no-restore', '--no-incremental') -LogBase "$log-build"
+        Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll') -LogBase $log
+        $actual = [IO.File]::ReadAllText("$log.stdout.log")
+        $errorOutput = [IO.File]::ReadAllText("$log.stderr.log")
+        Test-ExampleOutput -Example $example -Output $actual -ErrorOutput $errorOutput
+        $count++
+    }
+}
 [ordered]@{ package = $name; sha256 = $hash.ToLowerInvariant(); assemblySha256 = $dllHash.ToLowerInvariant()
     version = $Version; workspace = $workspace; dependencies = $dependencyVersions; expressionsSha256 = $expressionsHash.ToLowerInvariant()
-    jsonExample = 'evidence.stdout.log'; reviewExample = 'review.stdout.log'; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"
+    standaloneSnippetsPassed = $count
+    jsonExample = 'evidence.stdout.log'; evidenceExample = 'evidence-set.stdout.log'
+    reviewExample = 'review.stdout.log'; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"

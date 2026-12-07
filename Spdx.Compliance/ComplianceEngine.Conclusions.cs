@@ -61,7 +61,7 @@ namespace Spdx.Compliance {
                 throw new ArgumentException("The declaration and conclusion must have distinct source keys.", nameof(conclusion));
         }
         internal static SelectionBinding BindSelection(ConclusionSelection? selection, string? expectedKey, string? sourceText,
-            SpdxParsedExpression? expression, bool unavailable, CancellationToken token) {
+            SpdxParsedExpression? expression, bool unavailable, CancellationToken token, EvidenceBudget? budget = null) {
             if(selection is null)
                 return default;
             if(expectedKey is not null && selection.SourceKey != expectedKey ||
@@ -69,8 +69,14 @@ namespace Spdx.Compliance {
                 return new(null, SelectionBindingStatus.Rejected);
             if(expression is null)
                 return new(null, unavailable ? SelectionBindingStatus.Unavailable : SelectionBindingStatus.Rejected);
-            var entries = selection.Selections.Bind(expression, token);
-            return entries is null ? new(null, SelectionBindingStatus.Rejected) : new(entries, SelectionBindingStatus.Bound);
+            try {
+                var entries = selection.Selections.Bind(expression, token, budget);
+                return entries is null ? new(null, SelectionBindingStatus.Rejected) : new(entries, SelectionBindingStatus.Bound);
+            }
+            catch(EvidenceLimitException error) {
+                error.SourceKey = expectedKey;
+                throw;
+            }
         }
     }
     enum SelectionBindingStatus { None, Bound, Unavailable, Rejected }
@@ -78,35 +84,51 @@ namespace Spdx.Compliance {
         internal bool Rejected => Status == SelectionBindingStatus.Rejected;
     }
     sealed class ConclusionPolicyEvaluation(ComplianceExpressionSource declaration, ComplianceExpressionSource conclusion,
-        CompliancePolicy policy, ComplianceContext context, ConclusionTrustMode trustMode, CancellationToken token) {
+        CompliancePolicy policy, ComplianceContext context, ConclusionTrustMode trustMode, CancellationToken token, EvidenceBudget? budget = null) {
         readonly ImmutableArray<ConclusionFinding>.Builder causes = ImmutableArray.CreateBuilder<ConclusionFinding>();
-        internal ConclusionEvaluation Run(ConclusionSelection? requested) {
-            var declaredLimit = SpdxExpressionParser.CheckLimits(declaration.Expression, policy.ParseOptions, token);
-            var concludedLimit = SpdxExpressionParser.CheckLimits(conclusion.Expression, policy.ParseOptions, token);
+        internal ConclusionComparison? CompletedComparison { get; private set; }
+        internal ConclusionEvaluation Run(ConclusionSelection? requested, ComplianceEvaluation? declaredOrdinary = null,
+            ComplianceEvaluation? concludedOrdinary = null,
+            IEnumerable<(ComplianceExpressionSource Source, ComplianceFinding Finding, string Term)>? presence = null,
+            SelectionBinding? preparedBinding = null) {
+            var declaredLimit = declaredOrdinary is null ? ComplianceEngine.CheckParsedAdmission(declaration.Expression, policy, token) : null;
+            var concludedLimit = concludedOrdinary is null ? ComplianceEngine.CheckParsedAdmission(conclusion.Expression, policy, token) : null;
             bool declaredAdmitted = declaredLimit is null;
             bool complete = declaredAdmitted && concludedLimit is null;
             var selection = GetSelection(requested, declaredAdmitted, out bool rejected);
-            var binding = ComplianceEngine.BindSelection(selection, declaration.Key, declaration.Expression.SourceText,
-                declaredAdmitted ? declaration.Expression : null, !declaredAdmitted, token);
+            var binding = preparedBinding ?? ComplianceEngine.BindSelection(selection, declaration.Key, declaration.Expression.SourceText,
+                declaredAdmitted ? declaration.Expression : null, !declaredAdmitted, token, budget);
             rejected |= binding.Rejected;
             var bound = rejected ? null : binding.Entries;
-            var comparer = new ConclusionComparer(declaration, conclusion, SpdxLicenseRegistry.Default, token);
+            var comparer = new ConclusionComparer(declaration, conclusion, SpdxLicenseRegistry.Default, token, budget);
             var comparison = comparer.Compare(selection, rejected, bound, complete);
-            var agreement = comparison.Relationship switch {
-                ConclusionRelationship.NotCompared => ConclusionAgreement.NotCompared,
-                ConclusionRelationship.Equivalent => ConclusionAgreement.OriginalExpressions,
-                ConclusionRelationship.ExplicitSelection => ConclusionAgreement.SuppliedSelection,
-                ConclusionRelationship.UniqueSelection when trustMode == ConclusionTrustMode.AcceptUniqueSelection => ConclusionAgreement.InferredSelection,
-                _ => ConclusionAgreement.Unresolved
-            };
+            CompletedComparison = comparison;
+            // Reserve the fixed conclusion facts before replaying or evaluating the related expressions.
+            const int maximumFixedCauses = 6;
+            budget?.TakeWork(maximumFixedCauses);
+            var agreement = GetAgreement(comparison, trustMode);
             ComplianceEngine.TryProfile(policy, context, out var prohibited);
             var profile = policy.Rules.GetProfile(context.Profile);
             var declaredContext = ForSource(declaration, context.SelectedBranch);
             var concludedContext = ForSource(conclusion);
-            var declared = EvaluateSource(declaration, declaredContext, declaredLimit, profile, bound);
-            var concluded = EvaluateSource(conclusion, concludedContext, concludedLimit, profile, null);
-            var declaredPresence = RecordPresence(declaration, declaredLimit, prohibited);
-            var concludedPresence = RecordPresence(conclusion, concludedLimit, prohibited);
+            var declared = bound is not { Count: > 0 } && declaredOrdinary is not null ? declaredOrdinary :
+                EvaluateSource(declaration, declaredContext, declaredLimit, profile, bound);
+            var concluded = concludedOrdinary ?? EvaluateSource(conclusion, concludedContext, concludedLimit, profile, null);
+            ConclusionFinding? declaredPresence = null;
+            ConclusionFinding? concludedPresence = null;
+            if(presence is null) {
+                declaredPresence = RecordPresence(declaration, declaredAdmitted, prohibited);
+                concludedPresence = RecordPresence(conclusion, concludedLimit is null, prohibited);
+            }
+            else {
+                foreach(var (source, finding, term) in presence) {
+                    var recorded = Record(source, finding, term);
+                    if(source == declaration)
+                        declaredPresence ??= recorded;
+                    else
+                        concludedPresence ??= recorded;
+                }
+            }
             ConclusionFinding? rejection = rejected
                 ? Record(declaration, ComplianceEngine.RejectSelection(declared.Finding, declaredContext.SelectedBranch)) : null;
             var declaredEvaluation = ProjectSource(declared, declaration.Key, rejection?.Finding ?? declared.Finding,
@@ -120,7 +142,9 @@ namespace Spdx.Compliance {
                 // Structural proof remains available even when both routes have the same missing-profile result.
                 replay = declaredEvaluation;
                 if(profile is not null) {
-                    var entries = inferred.Selections.Bind(declaration.Expression, token);
+                    var inference = ComplianceEngine.BindSelection(inferred, declaration.Key, declaration.Expression.SourceText,
+                        declaration.Expression, false, token, budget);
+                    var entries = inference.Entries;
                     var inferredEvaluation = EvaluateSource(declaration, declaredContext, null, profile, entries);
                     replay = ProjectSource(inferredEvaluation, declaration.Key, inferredEvaluation.Finding, declaredPresence, null);
                     if(agreement == ConclusionAgreement.InferredSelection)
@@ -129,17 +153,14 @@ namespace Spdx.Compliance {
             }
             else if(profile is not null && bound is { Count: > 0 } && agreement != ConclusionAgreement.SuppliedSelection) {
                 // An unverified replay cannot turn a discarded route into a mandatory policy finding.
-                var active = EvaluateSource(declaration, declaredContext, declaredLimit, profile, null);
+                var active = declaredOrdinary ?? EvaluateSource(declaration, declaredContext, declaredLimit, profile, null);
                 activeCause = Record(declaration, active.Finding);
             }
             var exhausted = declaredLimit is not null ? declaredCause : concludedLimit is not null ? concludedCause : null;
             if(profile is null && !declaredAdmitted)
                 Record(declaration, new(Review, ProfileUnconfigured));
-            ConclusionFinding? conflict = null;
-            if(agreement == ConclusionAgreement.Unresolved && (!rejected || complete && comparison.OriginalMatch != ConclusionOriginalMatch.Equal)) {
-                var finding = new ComplianceFinding(Review, SourceConflict) { Span = conclusion.Expression.Root.Span };
-                conflict = Record(conclusion, finding);
-            }
+            var disagreement = GetDisagreement(comparison, agreement, rejected, complete);
+            var conflict = disagreement is null ? null : Record(conclusion, disagreement);
             var inputs = new DecisionInputs(Fact(activeCause)!) {
                 Related = Fact(concludedCause),
                 UseRelatedOutcome = true,
@@ -152,6 +173,20 @@ namespace Spdx.Compliance {
             token.ThrowIfCancellationRequested();
             return new(comparison, trustMode, agreement, declaredEvaluation, concludedEvaluation, replay,
                 causes.ToImmutable(), inputs, resolution);
+        }
+        internal static ConclusionAgreement GetAgreement(ConclusionComparison comparison, ConclusionTrustMode trustMode) {
+            return comparison.Relationship switch {
+                ConclusionRelationship.NotCompared => ConclusionAgreement.NotCompared,
+                ConclusionRelationship.Equivalent => ConclusionAgreement.OriginalExpressions,
+                ConclusionRelationship.ExplicitSelection => ConclusionAgreement.SuppliedSelection,
+                ConclusionRelationship.UniqueSelection when trustMode == ConclusionTrustMode.AcceptUniqueSelection => ConclusionAgreement.InferredSelection,
+                _ => ConclusionAgreement.Unresolved
+            };
+        }
+        internal static ComplianceFinding? GetDisagreement(ConclusionComparison comparison, ConclusionAgreement agreement, bool rejected, bool complete) {
+            if(agreement != ConclusionAgreement.Unresolved || rejected && (!complete || comparison.OriginalMatch == ConclusionOriginalMatch.Equal))
+                return null;
+            return new(Review, SourceConflict) { Span = comparison.Conclusion.Expression.Root.Span };
         }
         ConclusionSelection? GetSelection(ConclusionSelection? requested, bool admitted, out bool rejected) {
             bool hasBatch = context.OrSelections is not null;
@@ -178,24 +213,22 @@ namespace Spdx.Compliance {
                 SelectedBranch = legacyBranch
             };
         }
-        ComplianceEvaluation EvaluateSource(ComplianceExpressionSource source, ComplianceContext sourceContext, SpdxDiagnostic? limit,
+        ComplianceEvaluation EvaluateSource(ComplianceExpressionSource source, ComplianceContext sourceContext, ComplianceFinding? limit,
             PolicyProfile? profile, Dictionary<(int Start, int Length), int>? bound) {
-            ComplianceFinding finding;
             if(limit is not null)
-                finding = Limit(limit);
-            else if(profile is null)
-                finding = new(Review, ProfileUnconfigured);
-            else {
-                var evaluator = new ExpressionEvaluation(policy, profile, sourceContext, source.Expression, token);
-                finding = evaluator.RunBound(bound);
+                return ComplianceEngine.Result(policy, sourceContext, source.Expression.SourceText, limit, complete: false);
+            if(profile is null)
+                return ComplianceEngine.Result(policy, sourceContext, source.Expression.SourceText, new(Review, ProfileUnconfigured));
+            try {
+                return ComplianceEngine.EvaluateBoundExpression(source.Expression, policy, profile, sourceContext, bound, token, budget);
             }
-            return ComplianceEngine.Result(policy, sourceContext, source.Expression.SourceText, finding, limit is null);
+            catch(EvidenceLimitException error) {
+                error.SourceKey = source.Key;
+                throw;
+            }
         }
-        static ComplianceFinding Limit(SpdxDiagnostic diagnostic) {
-            return new(Unknown, LimitExceeded) { Diagnostics = [diagnostic] };
-        }
-        ConclusionFinding? RecordPresence(ComplianceExpressionSource source, SpdxDiagnostic? limit, PolicyPresence prohibited) {
-            if(limit is not null)
+        ConclusionFinding? RecordPresence(ComplianceExpressionSource source, bool admitted, PolicyPresence prohibited) {
+            if(!admitted)
                 return null;
             ConclusionFinding? first = null;
             foreach(var (finding, term) in ExpressionEvaluation.FindPresence(source.Expression, policy, prohibited, token)) {

@@ -19,8 +19,10 @@ external document acquisition, serialization, automatic updates and
 publication require their own tasks. External consumer testing is independent of this project.
 
 Spdx.Compliance is the separate .NET 10 package for evaluating license declarations
-and CycloneDX components under a caller-supplied policy. Keep policy decisions and
-SBOM input in that package. Each library has its own version and release tag.
+and CycloneDX components under a caller-supplied policy. It also evaluates attributed
+evidence sets with a primary declaration, optional designated conclusion and additional
+sources. Keep policy decisions, evidence aggregation and SBOM input in that package.
+Each library has its own version and release tag.
 
 ## Git ownership
 
@@ -46,7 +48,8 @@ verification outputs remain ignored; preserve historical evidence.
 | Package overview and getting started | [README](README.md) |
 | Runnable examples and local package setup | [Usage](docs/usage.md) |
 | Operations, models and result contracts | [API](docs/api.md) |
-| Component policy, evidence and OR actions | [Compliance](docs/compliance.md) and [decision semantics](docs/compliance-decisions.md) |
+| Component policy and OR actions | [Compliance](docs/compliance.md) and [decision semantics](docs/compliance-decisions.md) |
+| Generic license evidence, attribution and coverage | [License evidence sets](docs/compliance-evidence.md) |
 | Syntax, diagnostics and limits | [Syntax](docs/syntax.md) |
 | Catalogue loading, embedded data and identity | [Catalogue](docs/catalogue.md) |
 | Source organization and invariants | [Architecture](docs/architecture.md) |

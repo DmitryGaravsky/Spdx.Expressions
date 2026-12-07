@@ -44,8 +44,9 @@ Selected bytes/streams ──→ bounded acquisition and schema checks ───
 | Spdx.Expressions.Tests | Independent NUnit fixtures |
 | Spdx.Expressions.Examples | Runnable public-API scenarios with documented output |
 | Spdx.Compliance | Distribution policy, structural conclusion comparison, decision trees, route availability, category and residual review queries, correction verification, actions and occurrence aggregation |
+| Spdx.Compliance/Evidence | Public evidence input, options, attributed assessments, typed causes, limits and result contracts |
 | Spdx.Compliance.Tests | Policy, decision, evidence and per-occurrence regression tests |
-| Spdx.Compliance.Examples | Runnable policy, CycloneDX and flat review examples used by the isolated package consumer |
+| Spdx.Compliance.Examples | Runnable policy, CycloneDX, flat review and evidence set examples used by the isolated package consumer |
 | eng | Verification driver, process watchdog and external package consumer |
 
 Expression types use the `Spdx.Expressions` namespace. Policy and component APIs
@@ -99,22 +100,19 @@ Spdx.Expressions APIs and keeps policy, CycloneDX and correction models out of t
 parser assembly.
 
 ```text
-CycloneDX 1.6 JSON ──→ component occurrences ──→ bounded license source projection
-   │                                                       │
-   └──→ correction assertion                              ├──→ additional presence ───┐
-          │                                                └──→ eligible expression pair │
-          │                                                               │             │
-Pinned catalog + assertion + trusted subject                             ↓             │
-                        │                                 comparison and source-bound OR replay
-                        ↓                                                 │             │
-                 correction evidence            both policy trees and pair presence checks
-                        │                                                 │             │
-                        └──→ shared decision resolution ←─────────────────┴─────────────┘
-                                        ↑       │
-Direct conclusion evaluation ──────────┘       ├──→ decisive fact, tree source and advice eligibility
-                                                │
-Source-identified evaluations ──────────────────┴──→ effective occurrence aggregation and coverage
+CycloneDX 1.6 JSON ──→ component fields, eligible pair, presence and corrections
+Direct conclusion ───→ original declaration and designated conclusion
+Evidence set ────────→ bounded field assessments, optional pair and observations
 
+Shared operations
+    Field evaluation ──→ policy findings and source coordinates
+    Pair assessment ───→ structural comparison and source-bound OR replay
+
+Decision and reporting
+    CycloneDX ─────────→ component decision, correction evidence and scan coverage
+    Direct conclusion ─→ pair decision and replay evidence
+    Evidence set ──────→ fixed inputs plus additional causes and request coverage
+    Effective evaluations ──→ source-identified occurrences ──→ aggregation
 Single declaration ──→ ordinary finding tree ──→ alternative analysis
                                                          │
                                                          ├──→ verified route or ranked recommendation
@@ -128,12 +126,20 @@ Spdx.Compliance ──→ Spdx.Expressions (field reader, catalogue, reference c
 ```
 
 The same distribution rules evaluate single expressions, original conclusion sources
-and component declarations. One decision resolver combines applicable ordinary
+and component declarations. The conclusion and CycloneDX paths combine ordinary
 findings with evidence from presence, binding, comparison, coverage and correction
-checks. It returns the decisive fact, the owner of the source tree and the active
+checks. Their shared resolver selects the decisive fact, the source tree and the active
 route with its advice eligibility. CycloneDX determines pair roles from field shapes
 and acknowledgements independently of admission, and supplies collection and
 component findings in their original JSON Pointer coordinates.
+Generic evidence evaluation takes source roles, applicability and document scope
+from the caller. It preserves independent source results and uses its designated
+pair for comparison and source-bound OR replay. Additional applicable evidence
+contributes presence and agreement facts. The evidence decision applies its own
+[precedence rules](compliance-decisions.md#attributed-license-evidence-precedence)
+to the fixed assessment and attributed causes. Cumulative admission, evaluation and
+projection budgets bound the request. Coverage tracks the caller's acquisition
+and analysis assertions and the library's enumeration, evaluation and comparison.
 The registry identity is available on an ordinary policy evaluation.
 The single-declaration analysis computes availability from ordinary findings and
 verifies each proposed batch by replay against the original parse and context.
@@ -162,6 +168,8 @@ spans, source pointers and policy evidence remain independent.
 In-memory projection metadata follows the published finding
 through evaluation copies and reconstruction. The standalone conclusion result
 uses the same effective evaluation for action projection and aggregation.
+Generic evidence sets project one occurrence with the full evidence result and
+any designated pair attached.
 Aggregation applies an occurrence filter and groups the existing outcomes and
 action projections by exact policy and profile. Projection and evaluation
 coverage remain visible even for an empty selection.

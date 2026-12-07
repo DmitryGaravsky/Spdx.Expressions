@@ -105,7 +105,7 @@ namespace Spdx.Compliance {
                 var term = new Term(text, kind);
                 ComplianceEvaluation? evaluated = null;
                 var syntax = field?.Expression;
-                if(!validShape || syntax is null || kind == TermKind.Id && !ComplianceEngine.IsLicenseId(syntax)) {
+                if(!validShape || ComplianceEngine.AdmittedFieldExpression(field, kind == TermKind.Id) is null) {
                     if(!validShape && syntax is not null) {
                         // The complete parse remains available for presence even when the entry itself is ambiguous.
                         evaluated = ComplianceEngine.Result(policy, unselected, text, new(Invalid, WrongField));
@@ -155,9 +155,7 @@ namespace Spdx.Compliance {
                 internal bool FileOnly => ValidShape && Term is { Kind: TermKind.Name, Text: { } name } && IsFileReference(name);
                 internal SpdxParsedExpression? Comparable {
                     get {
-                        if(!ValidShape || Field?.Expression is not { } expression)
-                            return null;
-                        return Term.Kind != TermKind.Id || ComplianceEngine.IsLicenseId(expression) ? expression : null;
+                        return ValidShape ? ComplianceEngine.AdmittedFieldExpression(Field, Term.Kind == TermKind.Id) : null;
                     }
                 }
             }
