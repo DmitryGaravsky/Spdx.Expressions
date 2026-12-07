@@ -29,15 +29,21 @@ select a new evidence directory; an existing directory is rejected.
 
 The default pipeline also runs the Spdx.Compliance NUnit suite in Debug and Release,
 packs Compliance at its own version, and builds and executes the [example](compliance.md)
-in a fresh PackageReference consumer. It executes the text, JSON and flat review modes.
+in a fresh PackageReference consumer. It executes the text, JSON, flat review and
+[evidence set](compliance.md#run-the-evidence-set-example) modes.
 The JSON check covers verified, prohibited, ambiguous and incomplete results. The
 flat review example checks ordered groups and source spans, local pruning, native
 finding identity, a typed alias conflict, a syntax diagnostic and an exhausted
-review budget.
+review budget. Evidence set tests exercise admission, source attribution and applicability,
+designated conclusion and selection, cause precedence, cumulative budget boundaries and
+aggregation. The evidence set example runs with assertions in both the checkout and
+the isolated package consumer. The package check compares the packed Compliance
+README with its source, compiles the standalone programs in that README and the
+[evidence guide](compliance-evidence.md), and checks their documented output.
 Development verification uses the paired Expressions package. A Compliance release
 resolves Expressions and NuGet.Versioning from the configured dependency source.
 The smoke result records the candidate, assembly and restored Expressions hashes,
-the resolved dependency versions and the JSON and review output locations.
+the resolved dependency versions and the JSON, review and evidence set output locations.
 
 ## Focused checks
 
@@ -325,7 +331,7 @@ fixtures and data available in the source checkout.
 ```powershell
 ./eng/test-release.ps1
 ./eng/prepare-release.ps1 -Tag v1.2.0
-./eng/prepare-release.ps1 -Tag compliance-v0.3.0
+./eng/prepare-release.ps1 -Tag compliance-v0.4.0
 ```
 
 The standalone script tests stable/prerelease tags, malformed versions, package
@@ -371,6 +377,30 @@ Generated output paths in these instructions describe files created by a local r
 they are not links to files shipped in the repository.
 
 ## Release verification
+
+### Spdx.Compliance 0.4.0
+
+On 7 December 2026, a local Windows candidate built with SDK 10.0.404 passed the
+repository pipeline, including the isolated package consumer. Debug and Release
+each passed 903 Compliance and 896 Expressions tests. The persistent PATH registry
+values and value kinds were unchanged. The consumer restored Spdx.Expressions
+1.2.0 and NuGet.Versioning 8.0.0 from a local feed. Both documentation programs
+produced their expected output.
+
+SDK package validation against 0.3.0 passed with parameter name checks enabled.
+A separate consumer exercised 24,629 public evaluations, including 17,882 budget
+cases. Previously compiled 0.3.0 consumers reproduced the 21,675-row decision
+matrix and the checked text, JSON, review and aggregate samples with the candidate DLL.
+
+On 6 December 2026, local calibration with synthetic evidence sets supported keeping all four
+[evidence limit defaults](compliance-evidence.md). The exercised workloads included
+40,000 short declarations and exact inclusive work and projection boundaries.
+The measurements describe those local inputs and settings.
+
+For distribution status and artifact checksums see
+[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.4.0) and the
+[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.4.0).
+See [hosted CI](ci.md) for platform results by commit and tag.
 
 ### Spdx.Compliance 0.3.0
 

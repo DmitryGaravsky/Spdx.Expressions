@@ -22,7 +22,10 @@ See [Testing](docs/testing.md) for focused commands and [CI](docs/ci.md) for the
 
 - Keep changes focused; preserve unrelated work. Review the whole diff and affected contracts.
 - Keep public XML and guides in English and aligned with actual behavior.
-- Keep README focused on getting started; put contracts in API, Syntax and Catalogue guides.
+- Keep README focused on getting started. Document expression contracts in the API, Syntax
+  and Catalogue guides. Document policy and evidence contracts in the
+  [Compliance](docs/compliance.md), [Decision semantics](docs/compliance-decisions.md)
+  and [License evidence sets](docs/compliance-evidence.md) guides.
 - Update example source regions and their matching Usage/README blocks and expected output
   together. Run `./eng/check-docs.ps1`; the full pipeline runs examples against the package.
 - Use independent grammar, AST, span and resource fixtures. Do not mirror production algorithms.

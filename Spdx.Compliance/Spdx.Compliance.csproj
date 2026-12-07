@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version">
   <PropertyGroup>
-    <ComplianceVersion Condition="'$(ComplianceVersion)' == ''">0.3.0</ComplianceVersion>
+    <ComplianceVersion Condition="'$(ComplianceVersion)' == ''">0.4.0</ComplianceVersion>
     <Version>$(ComplianceVersion)</Version>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Offline license policy evaluation for SPDX expressions and CycloneDX 1.6 JSON, with source-linked residual review concerns.</Description>
-    <PackageReleaseNotes>Adds GetReviewConcerns for source-linked category, exception and mixed-alternative concerns after choice binding and local route pruning. Reports typed projection gaps and preserves existing decision, route and category contracts.</PackageReleaseNotes>
+    <Description>Offline license policy evaluation for SPDX expressions, attributed license evidence and CycloneDX 1.6 JSON.</Description>
+    <PackageReleaseNotes>Adds EvaluateEvidence for a primary declaration, an optional conclusion and additional license evidence. Inspect individual sources, structural matches, typed causes and coverage when limits stop evaluation. Aggregation retains the full evidence for each occurrence.</PackageReleaseNotes>
     <PackageTags>spdx;license;policy;cyclonedx;sbom</PackageTags>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Spdx.Compliance.Tests" />
     <ProjectReference Include="../Spdx.Expressions/Spdx.Expressions.csproj" />
     <PackageReference Include="NuGet.Versioning" />
     <None Include="README.md" Pack="true" PackagePath="/" />

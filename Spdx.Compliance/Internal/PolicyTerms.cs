@@ -9,7 +9,14 @@ namespace Spdx.Compliance {
     readonly record struct PolicyTerm(string License, string? Exception = null) {
         internal PolicyTerm Left => new(License);
         internal string BaseId => License.EndsWith('+') ? License[..^1] : License;
-        internal string Text => Exception is null ? License : $"{License} WITH {Exception}";
+        const string WithSeparator = " WITH ";
+        internal string Text => Exception is null ? License : string.Concat(License, WithSeparator, Exception);
+        internal string ProjectText(EvidenceBudget? budget, SpdxSourceSpan? span) {
+            if(Exception is not { } exception)
+                return License;
+            budget?.TakeProjectedCharacters(License.Length + WithSeparator.Length + exception.Length, span);
+            return string.Concat(License, WithSeparator, exception);
+        }
         internal static PolicyTerm Read(string? value, string field, CancellationToken token) {
             string text = CompliancePolicy.RequiredText(value, field);
             var parsed = SpdxExpressionParser.Parse(text, cancellationToken: token);
@@ -171,11 +178,16 @@ namespace Spdx.Compliance {
         internal bool IsExact => (Roles & (ComplianceReviewRuleRoles.SourceExact | ComplianceReviewRuleRoles.EffectiveExact)) != 0;
     }
     readonly record struct TermRewrite(PolicyTerm Original, PolicyTerm? RuleTarget, PolicyTerm? Effective) {
-        internal ComplianceTermAlias? Evidence() {
+        internal ComplianceTermAlias? Evidence(EvidenceBudget? budget = null, SpdxSourceSpan? span = null) {
             if(RuleTarget is not { } target)
                 return null;
             SpdxLicenseRegistry.Default.TryGetLicense(Original.BaseId, out var entry);
-            return new(Original.Text, Original.License, target.Text, Effective?.Text, entry!.IsDeprecated);
+            if(Original.License.EndsWith('+'))
+                budget?.TakeProjectedCharacters(Original.License.Length, span);
+            string originalText = Original.ProjectText(budget, span);
+            string targetText = target.ProjectText(budget, span);
+            string? effectiveText = Effective == target ? targetText : Effective?.ProjectText(budget, span);
+            return new(originalText, Original.License, targetText, effectiveText, entry!.IsDeprecated);
         }
         internal IEnumerable<(string Term, bool OnOriginalLeft)> PresenceTerms() {
             // Keep the original base and plus order used by schema 1. Deduplicate after adding the mapped forms.

@@ -117,7 +117,15 @@ namespace Spdx.Compliance {
         /// <summary>A correction claim failed verification against the pinned catalog.</summary>
         CorrectionMismatch,
         /// <summary>A term alias produces a WITH pair and the original occurrence already has an exception.</summary>
-        AliasExceptionConflict
+        AliasExceptionConflict,
+        /// <summary>The requested source evidence was not fully acquired.</summary>
+        EvidenceSourceIncomplete,
+        /// <summary>The caller's analysis of the supplied sources is incomplete.</summary>
+        EvidenceAnalysisIncomplete,
+        /// <summary>Applicability of the supplied evidence was not established.</summary>
+        EvidenceApplicabilityUnknown,
+        /// <summary>The supplied evidence could not be interpreted for evaluation or comparison.</summary>
+        EvidenceUninterpreted
     }
     /// <summary>An immutable explanation for an expression, operand or declaration-level decision.</summary>
     /// <param name="Decision">Policy outcome.</param>

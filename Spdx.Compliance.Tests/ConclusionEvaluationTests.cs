@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Threading;
 using NUnit.Framework;
 using Spdx.Expressions;
@@ -188,6 +189,31 @@ namespace Spdx.Compliance.Tests {
             Assert.That(unspecified.Comparison.Relationship, Is.EqualTo(ReferenceScopeUnverified));
             Assert.That(unspecified.ConcludedEvaluation.Finding.Reference!.SourceDocument, Is.Null);
         }
+        [TestCase("GPL-3.0-only", UniqueSelection, ChoiceAllowed)]
+        [TestCase("Other", Incompatible, SourceConflict)]
+        public void ReferenceResolutionDoesNotTurnDefinitionTextIntoPresenceOrAliasesIntoProof(string concludedAlias,
+            ConclusionRelationship relationship, ComplianceReason reason) {
+            const string license = "LicenseRef-GPL-3.0-only";
+            var definition = "GPL-3.0-only\n"u8;
+            string digest = Convert.ToHexStringLower(SHA256.HashData(definition));
+            var policy = Fixtures.Policy($$"""
+                {"schemaVersion":2,"id":"reference-evidence","allow":["MIT"],"globalProhibitions":["GPL-3.0-only"],
+                 "referenceApprovals":[{"document":"Target","id":"LicenseRef-GPL-3.0-only","sha256":"{{digest}}"}]}
+                """);
+            var references = new ComplianceReferenceEvidence(["Source", "Target"], [new("Target", "GPL-3.0-only", definition)],
+                [new("Source", "GPL-3.0-only", "Target"), new("Source", "Other", "Target")]);
+            var declaration = Source("declared", "MIT OR DocumentRef-GPL-3.0-only:LicenseRef-GPL-3.0-only", "Source");
+            var conclusion = Source("concluded", $"DocumentRef-{concludedAlias}:{license}", "Source");
+            var result = ComplianceEngine.EvaluateConclusion(declaration, conclusion, policy, new() { References = references },
+                AcceptUniqueSelection);
+            Assert.That(result.DeclarationEvaluation.Finding.Children[1].Reason, Is.EqualTo(ReferenceApproved));
+            Assert.That(result.ConcludedEvaluation.Finding.Reason, Is.EqualTo(ReferenceApproved));
+            Assert.That(result.ConcludedEvaluation.Finding.Reference, Is.EqualTo(new ReferenceFinding(
+                "Source", "Target", license, SpdxReferenceResolutionStatus.Resolved, digest, true)));
+            Assert.That(result.Causes.Select(cause => cause.Finding.Reason), Does.Not.Contain(ProhibitedPresence));
+            Assert.That(result.Comparison.Relationship, Is.EqualTo(relationship));
+            Assert.That(result.EffectiveFinding.Finding.Reason, Is.EqualTo(reason));
+        }
         [Test]
         public void PreservesEveryPresenceHitAndIndependentSelectionAndConflictCauses() {
             const string left = "GPL-3.0-only OR GPL-3.0-only";
@@ -231,6 +257,37 @@ namespace Spdx.Compliance.Tests {
             var invalid = ComplianceEngine.EvaluateConclusion(large, Source("concluded", "MIT"), policy, selection: stale);
             Assert.That(invalid.EffectiveFinding.Finding.Reason, Is.EqualTo(SelectionMismatch));
             Assert.That(invalid.Causes.Any(c => c.Finding.Reason == LimitExceeded), Is.True);
+        }
+        [TestCase(200, ExplicitSelection, AndDenied)]
+        [TestCase(201, NotCompared, LimitExceeded)]
+        public void AChoiceOnAnAdmittedDeclarationRetainsItsEvidenceWhenTheConclusionIsOverTheLimit(int length,
+            ConclusionRelationship relationship, ComplianceReason reason) {
+            const string text = "(MIT OR GPL-3.0-only) AND OFL-1.1";
+            var declaration = Source("declared", text);
+            var conclusion = Source("concluded", "GPL-3.0-only AND OFL-1.1".PadRight(length));
+            var batch = Selection("declared", text, new OrSelection(1, 19, 1));
+            var result = ComplianceEngine.EvaluateConclusion(declaration, conclusion, Fixtures.Policy(), selection: batch);
+            Assert.That(result.Comparison.Relationship, Is.EqualTo(relationship));
+            Assert.That(result.Comparison.SuppliedSelection, Is.SameAs(batch));
+            Assert.That(result.Comparison.Residual!.FormatResidual(), Is.EqualTo("(GPL-3.0-only) AND OFL-1.1"));
+            Assert.That(result.DeclarationEvaluation.Finding.Children[0].Children[0].Reason, Is.EqualTo(ChoiceDenied));
+            Assert.That(result.EffectiveFinding.Finding.Reason, Is.EqualTo(reason));
+            bool complete = length == 200;
+            Assert.That(result.IsComplete, Is.EqualTo(complete));
+            Assert.That(result.EffectiveFinding.Source, Is.SameAs(complete ? declaration : conclusion));
+            Assert.That(result.EffectiveEvaluation.AreActionsSuppressed, Is.EqualTo(!complete));
+            if(complete) {
+                var action = result.GetActionSummary().CurrentActions.Single();
+                Assert.That((action.Kind, action.Span?.Start, action.Span?.Length), Is.EqualTo((VerifyNotice, 26, 7)));
+                Assert.That(result.EffectiveEvaluation.ActionSourceKey, Is.EqualTo("declared"));
+                return;
+            }
+            var diagnostic = result.ConcludedEvaluation.Finding.Diagnostics.Single().Limit!;
+            Assert.That((diagnostic.Kind, diagnostic.Limit, diagnostic.Observed), Is.EqualTo((SpdxParseLimitKind.InputLength, 200, 201)));
+            Assert.That(result.Causes.Select(cause => (cause.Source.Key, cause.Finding.Reason)), Is.EqualTo(new[] {
+                ("declared", AndDenied), ("concluded", LimitExceeded), ("declared", AndConditional)
+            }));
+            AssertNoActions(result);
         }
         [Test]
         public void KeepsMandatoryActionsBesideOrdinaryDenialUnlessBindingIsRejected() {

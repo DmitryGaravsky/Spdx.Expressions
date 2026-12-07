@@ -1,16 +1,22 @@
 # Component license policy
 
-`Spdx.Compliance` is a .NET 10 library for evaluating SPDX license fields and CycloneDX 1.6
-JSON against an explicit distribution policy. It uses `Spdx.Expressions` for syntax,
+`Spdx.Compliance` is a .NET 10 library for evaluating SPDX license fields,
+[attributed evidence sets](compliance-evidence.md) and CycloneDX 1.6 JSON
+against an explicit distribution policy. It uses `Spdx.Expressions` for syntax,
 catalogue lookup and reference resolution, and `NuGet.Versioning` for correction
 selectors. All operations work offline. Applications acquire policies, definitions,
 inventories, correction catalogs and SBOMs at their own I/O boundary.
 
-Install the [Spdx.Compliance 0.3.0 package](https://www.nuget.org/packages/Spdx.Compliance/0.3.0) in your .NET 10 project.
+Install Spdx.Compliance 0.4.0 in your .NET 10 project.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.3.0
+dotnet add package Spdx.Compliance --version 0.4.0 --source https://api.nuget.org/v3/index.json
 ```
+
+For distribution status and artifact checksums, see
+[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.4.0) and the
+[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.4.0).
+See [Testing](testing.md#spdxcompliance-040) for dated local verification.
 
 ## Operations
 
@@ -26,6 +32,7 @@ dotnet add package Spdx.Compliance --version 0.3.0
 | `selectionSet.ApplySelections(expression, cancellationToken)` | A policy-independent residual view over the original syntax nodes, or null if the batch fails to bind. |
 | `ComplianceEngine.CompareConclusion(declaration, conclusion, registry, selection, cancellationToken)` | Structural relationship, both original sources, exact registry identity and any supplied or inferred replay. |
 | `ComplianceEngine.EvaluateConclusion(declaration, conclusion, policy, context, trustMode, selection, cancellationToken)` | Independent policy evaluations, hypothetical replay, effective decision, source-specific causes and effective actions. |
+| `ComplianceEngine.EvaluateEvidence(primary, policy, additionalEvidence, options, context, limits, cancellationToken)` | Independently attributed sources, an optional designated conclusion comparison, an effective policy decision, decisive and retained causes, and coverage with typed limit details. See [License evidence sets](compliance-evidence.md). |
 | `CycloneDxComplianceAnalyzer.Analyze(document, policy, context, limits, contextForComponent, cancellationToken)` | Immutable per-occurrence findings with JSON Pointer, role, component name/version/type, bom-ref, PURL, raw declaration and observations, evaluation and optional correction check. |
 | `CycloneDxComplianceAnalyzer.AnalyzeDetailed(document, policy, options, context, limits, contextForComponent, optionsForComponent, cancellationToken)` | The report and aligned per-occurrence evidence with original field pointers, comparisons, causes, coverage and action coordinates. |
 | `ComplianceAggregator.Aggregate(occurrences, include, sourceIsComplete, cancellationToken)` | Filtered source-identified evaluations with coverage, policy and outcome groups, and current and contingent actions. |
@@ -597,7 +604,7 @@ describes precedence and cases where the recommendation is absent.
 
 ### Report residual review concerns
 
-Version 0.3.0 adds `GetReviewConcerns` to the result of either `AnalyzeAlternatives`
+`GetReviewConcerns` is available since 0.3.0 on the result of either `AnalyzeAlternatives`
 or `AnalyzeParsedAlternatives`. Existing callers can keep the same policy JSON,
 decision and action handling, choice replay and category queries. For a flat report,
 read `HasOpenChoices`, `Availability`, `GetRecommendation()` and `GetReviewConcerns()`
@@ -827,21 +834,24 @@ belong to the caller. Supply trusted subject facts from that evidence.
 ## Aggregate evaluated occurrences
 
 Use `ComplianceAggregator.Aggregate` to combine evaluations with unique ordinal
-source keys. To mix ordinary evaluations and standalone conclusion results,
-project each conclusion with `ToOccurrence`:
+source keys. Use `ToOccurrence` to mix ordinary evaluations with standalone conclusions and
+[license evidence sets](compliance-evidence.md) for other samples:
 
 ```csharp
 var summary = ComplianceAggregator.Aggregate([
     new ComplianceEvaluationOccurrence("single-field", evaluation),
-    conclusionEvaluation.ToOccurrence("compared-pair")
+    conclusionEvaluation.ToOccurrence("compared-pair"),
+    evidenceEvaluation.ToOccurrence("evidence-set")
 ]);
 ```
 
-The conclusion occurrence uses `EffectiveEvaluation` for its outcome, coverage
-and action coordinates and retains the full result in `Conclusion`, including
-both source trees, the comparison, causes and any replay. The occurrence key
-identifies the sample and the expression source keys locate its findings.
-Copying an occurrence retains its linked evidence while its key and evaluation
+The conclusion and evidence set occurrences use `EffectiveEvaluation` for
+their outcomes and action coordinates. `EvidenceEvaluation` retains the full
+evidence set, including individual assessments, causes and coverage.
+`Conclusion` retains the complete pair from a standalone conclusion or the
+designated pair within an evidence set, when available. The aggregate key
+identifies the sample and the individual source keys locate its findings.
+Copying an occurrence retains its linked results while its key and evaluation
 match the original inputs.
 
 For a CycloneDX report, the adapter uses each component's JSON Pointer
@@ -918,6 +928,30 @@ Delivery profiles = default/Allow, distribution/Conditional, distribution/Allow
 Delivery actions = 2, shared file sources = 2
 SBOM actions by pointer = VerifyNotice, RecordChoice
 ```
+
+### Run the evidence set example
+
+From the repository root, run the [evidence set scenario](../Spdx.Compliance.Examples/EvidenceSetExample.cs).
+
+```powershell
+dotnet run --project Spdx.Compliance.Examples -c Release -- --evidence
+```
+
+The package example checks a recorded conclusion against the original nuspec
+declaration and compares it with a separate license-file observation. The font
+example evaluates one face from a parsed name record with companion XML, an
+unavailable document and an observation belonging to a different face.
+The confirmed presence ban remains decisive with incomplete evidence, and the
+aggregate retains the full result for each sample.
+
+```text
+Package: Allow / InferredSelection
+Font face: Deny / ProhibitedPresence
+Aggregate: 2 occurrences, complete = False
+```
+
+See the [license evidence guide](compliance-evidence.md) for input roles,
+source attribution, typed coverage and decision precedence.
 
 ### Inspect machine-readable evidence
 

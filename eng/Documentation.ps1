@@ -1,10 +1,10 @@
 #Requires -Version 7.0
 # Helpers shared by repository documentation checks and isolated package examples.
 function Get-DocumentExamples {
-    param([string]$Root)
-    foreach ($file in 'README.md', 'docs/usage.md') {
+    param([string]$Root, [string[]]$Files = @('README.md', 'docs/usage.md'))
+    foreach ($file in $Files) {
         $text = [IO.File]::ReadAllText((Join-Path $Root $file)).Replace("`r`n", "`n")
-        $pattern = '(?m)^<!-- example: ([a-z-]+) -->\n```csharp\n((?:(?!^```)[\s\S])*?)\n```\n\nExpected output:\n\n```text\n((?:(?!^```)[\s\S])*?)\n```[ \t]*$'
+        $pattern = '(?m)^<!-- example: ([a-z-]+) -->\n```csharp\n((?:(?!^```)[\s\S])*?)\n```\n\nExpected output:?\n\n```text\n((?:(?!^```)[\s\S])*?)\n```[ \t]*$'
         $matches = [regex]::Matches($text, $pattern)
         $markers = [regex]::Matches($text, '<!--\s*example\b')
         $programs = [regex]::Matches($text, '(?m)^```csharp\s*$')

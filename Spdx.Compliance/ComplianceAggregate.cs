@@ -8,9 +8,10 @@ namespace Spdx.Compliance {
     public sealed record ComplianceEvaluationOccurrence(string Source, ComplianceEvaluation Evaluation) {
         readonly OccurrenceEvidence? evidence;
         internal ComplianceEvaluationOccurrence(string source, ComplianceEvaluation evaluation,
-            ComponentOccurrence? component = null, CycloneDxComponentEvidence? detail = null, ConclusionEvaluation? conclusion = null)
+            ComponentOccurrence? component = null, CycloneDxComponentEvidence? detail = null, ConclusionEvaluation? conclusion = null,
+            LicenseEvidenceEvaluation? evidenceEvaluation = null)
             : this(source, evaluation) {
-            evidence = new(source, evaluation, component, detail, conclusion);
+            evidence = new(source, evaluation, component, detail, conclusion, evidenceEvaluation);
         }
         OccurrenceEvidence? MatchingEvidence => evidence is not null && evidence.Source == Source &&
             ReferenceEquals(evidence.Evaluation.Finding, Evaluation?.Finding) && evidence.Evaluation == Evaluation ? evidence : null;
@@ -18,12 +19,16 @@ namespace Spdx.Compliance {
         public ComponentOccurrence? Component => MatchingEvidence?.Component;
         /// <summary>Gets per-occurrence evidence, including action and decision source pointers, for detailed CycloneDX input.</summary>
         public CycloneDxComponentEvidence? Evidence => MatchingEvidence?.Detail;
-        /// <summary>Gets the full original conclusion when projected using <see cref="ConclusionEvaluation.ToOccurrence"/>.
+        /// <summary>Gets the full original conclusion from a standalone conclusion or a designated pair within an evidence evaluation.
         /// Occurrence evidence is available when the original key and evaluation inputs still match.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public ConclusionEvaluation? Conclusion => MatchingEvidence?.Conclusion;
+        public ConclusionEvaluation? Conclusion => MatchingEvidence?.Conclusion ?? EvidenceEvaluation?.Conclusion;
+        /// <summary>Gets the full evidence result when projected using <see cref="LicenseEvidenceEvaluation.ToOccurrence"/>
+        /// and the original key and effective evaluation still match.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public LicenseEvidenceEvaluation? EvidenceEvaluation => MatchingEvidence?.EvidenceEvaluation;
         sealed record OccurrenceEvidence(string Source, ComplianceEvaluation Evaluation, ComponentOccurrence? Component,
-            CycloneDxComponentEvidence? Detail, ConclusionEvaluation? Conclusion);
+            CycloneDxComponentEvidence? Detail, ConclusionEvaluation? Conclusion, LicenseEvidenceEvaluation? EvidenceEvaluation);
     }
     /// <summary>Included occurrences sharing an outcome and structural role within one effective policy group.</summary>
     /// <param name="Decision">Effective decision.</param>

@@ -2,12 +2,49 @@
 
 [![Spdx.Compliance on NuGet](https://img.shields.io/nuget/v/Spdx.Compliance?label=NuGet)](https://www.nuget.org/packages/Spdx.Compliance/)
 
-Spdx.Compliance is an offline .NET 10 library for evaluating SPDX license fields and
-CycloneDX 1.6 component occurrences against a caller-supplied distribution policy.
+Spdx.Compliance is an offline .NET 10 library for evaluating SPDX license fields,
+attributed license evidence and CycloneDX 1.6 component occurrences against a
+caller-supplied distribution policy.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.3.0
+dotnet add package Spdx.Compliance --version 0.4.0
 ```
+
+This example checks a package's license field alongside an independently recorded
+observation. Save it as `Program.cs` in a .NET 10 console project with the package
+installed.
+
+<!-- example: attributed-evidence -->
+```csharp
+using System;
+using System.IO;
+using Spdx.Compliance;
+
+using var policyStream = new MemoryStream(
+    """{"schemaVersion":2,"id":"example","allow":["MIT"]}"""u8.ToArray());
+var policy = CompliancePolicy.Load(policyStream);
+var declared = LicenseEvidence.FromExpression("package-license", "MIT") with {
+    Role = LicenseEvidenceRole.Declared,
+    Location = "/package/metadata/license"
+};
+var observed = LicenseEvidence.FromIdentifier("notice-license", "MIT") with {
+    Role = LicenseEvidenceRole.Observed,
+    Applicability = LicenseEvidenceApplicability.Applicable,
+    Location = "NOTICE"
+};
+var assessment = ComplianceEngine.EvaluateEvidence(declared, policy, [observed]);
+Console.WriteLine(assessment.EffectiveEvaluation.Finding.Decision);
+Console.WriteLine(assessment.Coverage.IsComplete);
+```
+
+Expected output
+
+```text
+Allow
+True
+```
+
+## Choosing an operation
 
 - Load a schema 1 or 2 JSON policy with `CompliancePolicy.Load`. Schema 2 supports
   optional SPDX term aliases, category rules, license preferences, profile overrides,
@@ -22,6 +59,10 @@ dotnet add package Spdx.Compliance --version 0.3.0
 - Call `ComplianceEngine.CompareConclusion` for structural comparison of two original
   expressions, or `ComplianceEngine.EvaluateConclusion` to audit the relationship and
   inspect the hypothetical replay. Opt in to accepting a unique inferred choice.
+- Call `ComplianceEngine.EvaluateEvidence` for a primary declaration, an optional
+  designated conclusion and additional source-attributed occurrences. The result
+  retains independent source evaluations, structural matches, typed causes and
+  coverage. Additional evidence can block or qualify the effective decision.
 - Call `ComplianceEngine.AnalyzeAlternatives` or `AnalyzeParsedAlternatives` to inspect
   available routes and request a verified choice batch. Single-ID recommendations
   use the policy ranking or an in-memory override and apply to one prospective
@@ -48,17 +89,21 @@ dotnet add package Spdx.Compliance --version 0.3.0
   occurrence and its applicable choices.
 - Call `ComplianceAggregator` to select and group evaluations or CycloneDX occurrences
   by policy and outcome. Use `ConclusionEvaluation.ToOccurrence` to include a
-  conclusion's effective result and full comparison evidence. The summary retains
-  current and contingent actions, occurrence provenance, exclusions and coverage.
+  conclusion's effective result and full comparison evidence or
+  `LicenseEvidenceEvaluation.ToOccurrence` to retain a multi-source evaluation. The
+  summary retains current and contingent actions, occurrence provenance, exclusions
+  and coverage.
 
 A verified correction confirms the assertion matches the pinned rule. Distribution depends on the
 applicable policy rules and evidence. A complete document report describes the evaluated
 occurrences and does not issue a release approval.
 
-Version 0.3.0 declares dependencies on Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0.
+Version 0.4.0 declares minimum dependency versions of Spdx.Expressions 1.2.0 and
+NuGet.Versioning 8.0.0.
 The application supplies all policy data and evidence. Evaluation performs no network
 or filesystem access.
 
-See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.3.0/docs/compliance.md).
-Track distribution and artifact checksums on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.3.0)
-and the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.3.0).
+See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.4.0/docs/compliance.md)
+and the [license evidence guide](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.4.0/docs/compliance-evidence.md).
+Check package availability on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.4.0)
+and find distributed assets and checksums in the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.4.0).

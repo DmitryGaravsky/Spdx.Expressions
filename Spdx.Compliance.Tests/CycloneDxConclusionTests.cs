@@ -130,6 +130,33 @@ namespace Spdx.Compliance.Tests {
             AssertNoAdvice(report);
         }
         [Test]
+        public void RetainsOriginalAndMappedPresenceRulesAtTheirOwnSpans() {
+            const string text = "  (MIT OR gpl-2.0 WITH llvm-exception)";
+            var policy = Fixtures.Policy("""
+                {"schemaVersion":2,"id":"paired-alias-presence","allow":["MIT"],
+                 "termAliases":{"GPL-2.0":"GPL-2.0-only"},
+                 "globalProhibitions":["GPL-2.0","GPL-2.0 WITH LLVM-exception",
+                                      "GPL-2.0-only","GPL-2.0-only WITH LLVM-exception"]}
+                """);
+            var report = Analyze(Document(Pair(Id("MIT"), text)), policy,
+                new() { ConclusionMode = CycloneDxConclusionMode.AcceptUniqueSelection });
+            var evidence = report.Evidence.Single();
+            Assert.That(evidence.Conclusion!.Agreement, Is.EqualTo(ConclusionAgreement.InferredSelection));
+            Assert.That(evidence.Coverage.IsComplete, Is.True);
+            Assert.That(evidence.EffectiveCause.Pointer, Is.EqualTo(Observed));
+            Assert.That(evidence.EffectiveCause.ProhibitedTerm, Is.EqualTo("GPL-2.0"));
+            var hits = evidence.Causes.Where(cause => cause.ProhibitedTerm is not null).ToArray();
+            Assert.That(hits.Select(cause => cause.Pointer), Is.EqualTo(new[] { Observed, Observed, Observed, Observed }));
+            Assert.That(hits.Select(cause => (cause.ProhibitedTerm, cause.Finding.Span?.Start, cause.Finding.Span?.Length)),
+                Is.EqualTo(new[] { ("GPL-2.0", 10, 7), ("GPL-2.0 WITH LLVM-exception", 10, 27),
+                    ("GPL-2.0-only", 10, 27), ("GPL-2.0-only WITH LLVM-exception", 10, 27) }));
+            Assert.That(hits[0].Finding.Operand, Is.EqualTo("gpl-2.0"));
+            Assert.That(hits[3].Finding.Operand, Is.EqualTo("gpl-2.0 WITH llvm-exception"));
+            Assert.That((hits[3].Finding.LicenseSpan?.Start, hits[3].Finding.LicenseSpan?.Length), Is.EqualTo((10, 7)));
+            Assert.That((hits[3].Finding.ExceptionSpan?.Start, hits[3].Finding.ExceptionSpan?.Length), Is.EqualTo((23, 14)));
+            AssertNoAdvice(report);
+        }
+        [Test]
         public void ChecksTheConclusionAndKeepsUnrelatedPresenceOptional() {
             var policy = Fixtures.Policy("""
                 {"schemaVersion":2,"id":"presence","allow":["MIT"],"globalProhibitions":["GPL-3.0-only"]}
@@ -903,6 +930,48 @@ namespace Spdx.Compliance.Tests {
                 limits: new() { MaxLicenseEvidenceEntries = 2, MaxLicenseEvidenceCharacters = 22 });
             Assert.That(bounded.IsComplete, Is.True);
             Assert.That(bounded.Report.Findings[0].Evaluation.Finding.Reason, Is.EqualTo(ChoiceAllowed));
+        }
+        [TestCase(31, false)]
+        [TestCase(32, true)]
+        public void BudgetsAndActionSpansUseDecodedUtf16InsteadOfJsonText(int characters, bool complete) {
+            const string json = """
+                {"bomFormat":"CycloneDX","specVersion":"1.6","components":[{
+                  "licenses":[{"license":{"id":"OFL-1.1","acknowledgement":"concluded"}}],
+                  "evidence":{"licenses":[
+                    {"expression":"\u0020\r\n(MIT OR \u004fFL-1.1)","acknowledgement":"declared"},
+                    {"license":{"name":"\uD83D\uDCC4.txt"}}
+                  ]}
+                }]}
+                """;
+            const string filePointer = "/components/0/evidence/licenses/1/license/name";
+            var report = Analyze(json, options: new() { ConclusionMode = CycloneDxConclusionMode.AcceptUniqueSelection },
+                limits: new() { MaxLicenseEvidenceCharacters = characters });
+            var evidence = report.Evidence.Single();
+            var declaration = evidence.Sources.Single(source => source.Pointer == Observed);
+            Assert.That(declaration.RawValue.GetString(), Is.EqualTo(" \r\n(MIT OR OFL-1.1)"));
+            Assert.That(declaration.RawValue.GetRawText(), Is.EqualTo("\"\\u0020\\r\\n(MIT OR \\u004fFL-1.1)\""));
+            var rawFile = report.Report.Findings.Single().ObservedLicenses[1].GetProperty("license").GetProperty("name");
+            Assert.That(rawFile.GetString(), Is.EqualTo("\U0001F4C4.txt"));
+            Assert.That(evidence.Coverage, Is.EqualTo(new CycloneDxEvidenceCoverage(complete, complete ? null : filePointer)));
+            Assert.That(report.IsComplete, Is.EqualTo(complete));
+            if(!complete) {
+                Assert.That(evidence.Sources.Select(source => source.Pointer), Is.EqualTo(new[] { Primary, Observed }));
+                Assert.That(evidence.Conclusion, Is.Null);
+                Assert.That(evidence.EffectiveCause.Pointer, Is.EqualTo(filePointer));
+                Assert.That(evidence.EffectiveCause.Finding.Reason, Is.EqualTo(LimitExceeded));
+                AssertNoAdvice(report);
+                return;
+            }
+            var file = evidence.Sources.Single(source => source.Pointer == filePointer);
+            Assert.That(file.Evaluation.Finding.Reason, Is.EqualTo(FileOnly));
+            Assert.That(evidence.Conclusion!.Comparison.InferredSelection!.Selections.Selections,
+                Is.EqualTo(new[] { new OrSelection(4, 14, 1) }));
+            Assert.That(evidence.ActionSourcePointer, Is.EqualTo(Observed));
+            var aggregate = ComplianceAggregator.AggregateDetailedCycloneDx(report);
+            var action = aggregate.Summary.Policies.Single().Actions.Single().Current.Single();
+            Assert.That(action.Occurrence.Evidence, Is.SameAs(evidence));
+            Assert.That((action.Action.Kind, action.Action.Span?.Start, action.Action.Span?.Length),
+                Is.EqualTo((ComplianceActionKind.VerifyNotice, 11, 7)));
         }
         [Test]
         public void AppliesDocumentEntryBudgetAcrossOccurrencesWithoutDroppingRawLicenses() {

@@ -64,7 +64,7 @@ namespace Spdx.Compliance {
                 ArgumentNullException.ThrowIfNull(occurrence.Evaluation);
                 if(string.IsNullOrWhiteSpace(occurrence.Source) || !sources.Add(occurrence.Source))
                     throw new ArgumentException("Each evaluation needs a unique nonempty source key.", nameof(occurrences));
-                complete &= occurrence.Evaluation.IsComplete && occurrence.Evidence?.Coverage.IsComplete != false;
+                complete &= IsComplete(occurrence);
                 var destination = include?.Invoke(occurrence) == false ? excluded : included;
                 destination.Add(occurrence);
             }
@@ -92,8 +92,10 @@ namespace Spdx.Compliance {
             ComplianceEvaluationOccurrence item, CancellationToken token) {
             token.ThrowIfCancellationRequested();
             var evaluation = item.Evaluation;
-            bool complete = evaluation.IsComplete && item.Evidence?.Coverage.IsComplete != false;
-            return (evaluation.Finding.Decision, evaluation.Finding.Reason, complete, item.Component?.Role);
+            return (evaluation.Finding.Decision, evaluation.Finding.Reason, IsComplete(item), item.Component?.Role);
+        }
+        static bool IsComplete(ComplianceEvaluationOccurrence item) {
+            return item.Evaluation.IsComplete && item.Evidence?.Coverage.IsComplete != false && item.EvidenceEvaluation?.IsComplete != false;
         }
         static IEnumerable<ComplianceActionOccurrence> ReadActions(IEnumerable<ComplianceEvaluationOccurrence> group, CancellationToken token) {
             foreach(var occurrence in group) {

@@ -191,13 +191,8 @@ namespace Spdx.Compliance {
             if(rule.License is { } license) {
                 var term = new PolicyTerm(license);
                 var rewrite = policy.Rules.Terms.Rewrite(term);
-                if(!prohibited.IsEmpty) {
-                    foreach(var (key, _) in rewrite.PresenceTerms()) {
-                        if(prohibited.Contains(key))
-                            return ExpressionEvaluation.PresenceFinding(rewrite, key, prohibited.Global.Contains(key))
-                                with { AliasTarget = license };
-                    }
-                }
+                foreach(var (finding, _, _) in prohibited.Find(rewrite, token))
+                    return finding with { AliasTarget = license };
                 var profile = policy.Rules.GetProfile(context.Profile);
                 return profile is null ? ComplianceEngine.UnconfiguredProfile(context) :
                     ComplianceEngine.EvaluateTerm(profile, context, rewrite, token) with { AliasTarget = license };

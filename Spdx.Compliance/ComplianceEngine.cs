@@ -39,10 +39,15 @@ namespace Spdx.Compliance {
             profileConfigured = TryProfile(policy, context, out var prohibited);
             if(!profileConfigured && prohibited.IsEmpty)
                 return Result(policy, context, expression.SourceText, UnconfiguredProfile(context));
-            var exceeded = SpdxExpressionParser.CheckLimits(expression, policy.ParseOptions, cancellationToken);
-            if(exceeded is not null)
-                return FieldFailure(expression.SourceText, policy, context, SpdxLicenseFieldKind.LimitExceeded, [exceeded], false);
+            var failure = CheckParsedAdmission(expression, policy, cancellationToken);
+            if(failure is not null)
+                return ProjectFieldFailure(expression.SourceText, policy, context, failure, complete: false);
             return EvaluateExpression(expression, policy, context, prohibited, cancellationToken);
+        }
+        internal static ComplianceFinding? CheckParsedAdmission(SpdxParsedExpression syntax, CompliancePolicy policy,
+            CancellationToken token) {
+            var diagnostic = SpdxExpressionParser.CheckLimits(syntax, policy.ParseOptions, token);
+            return diagnostic is null ? null : new(Unknown, LimitExceeded) { Diagnostics = [diagnostic] };
         }
         internal static bool TryProfile(CompliancePolicy policy, ComplianceContext context, out PolicyPresence prohibited) {
             var profile = policy.Rules.GetProfile(context.Profile);
@@ -61,23 +66,23 @@ namespace Spdx.Compliance {
         }
         internal static ComplianceEvaluation EvaluateReadField(SpdxLicenseFieldResult field, CompliancePolicy policy,
             ComplianceContext context, PolicyPresence prohibited, bool idSlot, CancellationToken token) {
-            var syntax = field.Expression;
-            string? text = field.SourceText;
-            if(syntax is null)
-                return FieldFailure(text, policy, context, field.Kind, [.. field.Diagnostics], idSlot);
-            if(idSlot && !IsLicenseId(syntax)) {
-                var invalid = new ComplianceFinding(Invalid, WrongField);
-                if(context.OrSelections is not null)
-                    invalid = RejectSelection(invalid, context.SelectedBranch);
-                return Result(policy, context, text, invalid);
-            }
-            return EvaluateExpression(syntax, policy, context, prohibited, token);
+            var syntax = AdmittedFieldExpression(field, idSlot);
+            if(syntax is not null)
+                return EvaluateExpression(syntax, policy, context, prohibited, token);
+            if(field.Expression is null)
+                return FieldFailure(field.SourceText, policy, context, field.Kind, [.. field.Diagnostics], idSlot);
+            var invalid = new ComplianceFinding(Invalid, WrongField);
+            return ProjectFieldFailure(field.SourceText, policy, context, invalid, complete: true);
         }
-        internal static bool IsLicenseId(SpdxParsedExpression syntax) {
+        internal static SpdxParsedExpression? AdmittedFieldExpression(SpdxLicenseFieldResult? field, bool idSlot) {
+            var syntax = field?.Expression;
+            return syntax is not null && (!idSlot || IsLicenseId(syntax)) ? syntax : null;
+        }
+        static bool IsLicenseId(SpdxParsedExpression syntax) {
             return syntax.Root is SpdxLicenseExpression { OrLater: false } &&
                 SpdxLicenseRegistry.Default.TryGetLicense(syntax.SourceText, out _);
         }
-        static ComplianceEvaluation FieldFailure(string? text, CompliancePolicy policy, ComplianceContext context,
+        internal static ComplianceEvaluation FieldFailure(string? text, CompliancePolicy policy, ComplianceContext context,
             SpdxLicenseFieldKind kind, ImmutableArray<SpdxDiagnostic> diagnostics, bool idSlot) {
             var finding = kind switch {
                 SpdxLicenseFieldKind.Missing => new ComplianceFinding(Unknown, FieldMissing),
@@ -88,8 +93,11 @@ namespace Spdx.Compliance {
                 SpdxLicenseFieldKind.InvalidSyntax => new(Invalid, InvalidSyntax),
                 _ => new(Invalid, WrongField)
             };
-            finding = finding with { Diagnostics = diagnostics };
-            bool complete = kind != SpdxLicenseFieldKind.LimitExceeded;
+            return ProjectFieldFailure(text, policy, context, finding with { Diagnostics = diagnostics },
+                complete: kind != SpdxLicenseFieldKind.LimitExceeded);
+        }
+        static ComplianceEvaluation ProjectFieldFailure(string? text, CompliancePolicy policy, ComplianceContext context,
+            ComplianceFinding finding, bool complete) {
             if(context.OrSelections is not null || (context.SelectedBranch is not null && finding.Decision != Invalid && complete))
                 finding = RejectSelection(finding, context.SelectedBranch);
             return Result(policy, context, text, finding, complete);
@@ -101,6 +109,13 @@ namespace Spdx.Compliance {
                 new ExpressionEvaluation(policy, profile, context, syntax, token).Run();
             var explanation = ExpressionEvaluation.ApplyPresence(syntax, policy, prohibited, token, finding, context.SelectedBranch);
             return Result(policy, context, syntax.SourceText, explanation);
+        }
+        internal static ComplianceEvaluation EvaluateBoundExpression(SpdxParsedExpression syntax, CompliancePolicy policy,
+            PolicyProfile profile, ComplianceContext context, Dictionary<(int Start, int Length), int>? bound, CancellationToken token,
+            EvidenceBudget? budget = null) {
+            var evaluator = new ExpressionEvaluation(policy, profile, context, syntax, token, budget);
+            var finding = evaluator.RunBound(bound);
+            return Result(policy, context, syntax.SourceText, finding);
         }
         internal static ComplianceFinding UnconfiguredProfile(ComplianceContext context) {
             var finding = new ComplianceFinding(Review, ProfileUnconfigured);
@@ -119,26 +134,28 @@ namespace Spdx.Compliance {
             return evaluation.WithProjection(finding, effective);
         }
         internal static ComplianceFinding EvaluateTerm(PolicyProfile profile, ComplianceContext context,
-            TermRewrite rewrite, CancellationToken token) {
+            TermRewrite rewrite, CancellationToken token, EvidenceBudget? budget = null, SpdxSourceSpan? span = null) {
+            budget?.TakeWork(span: span);
             var term = rewrite.Original;
             if(rewrite.RuleTarget is null)
-                return EvaluateExact(profile, context.Delivery, term, token);
+                return EvaluateExact(profile, context.Delivery, term, token, budget, span);
             ComplianceFinding finding;
             if(profile.TryDecision(term, out var decision) && decision == Deny)
                 finding = new(Deny, term.Exception is null ? ListedDeny : PairDenied);
             else if(rewrite.Effective is { } effective)
-                finding = EvaluateExact(profile, context.Delivery, effective, token);
+                finding = EvaluateExact(profile, context.Delivery, effective, token, budget, span);
             else
                 finding = new(Review, AliasExceptionConflict);
             if(term.Exception is null) {
                 SpdxLicenseRegistry.Default.TryGetLicense(term.BaseId, out var entry);
                 finding = finding with { CanonicalLicenseId = entry!.Identifier, IsDeprecated = entry.IsDeprecated };
             }
-            return finding with { TermAlias = rewrite.Evidence() };
+            return finding with { TermAlias = rewrite.Evidence(budget, span) };
         }
-        static ComplianceFinding EvaluateExact(PolicyProfile profile, NoticeDelivery? delivery, PolicyTerm term, CancellationToken token) {
+        static ComplianceFinding EvaluateExact(PolicyProfile profile, NoticeDelivery? delivery, PolicyTerm term, CancellationToken token,
+            EvidenceBudget? budget, SpdxSourceSpan? span) {
             SpdxLicenseRegistry.Default.TryGetLicense(term.BaseId, out var entry);
-            var required = profile.Notices.Evaluate(term, delivery, token);
+            var required = profile.Notices.Evaluate(term, delivery, token, budget, span);
             if(term.Exception is { } exception)
                 return required ?? EvaluatePair(profile, term, entry!.IsDeprecated, exception);
             string id = term.License;
@@ -154,8 +171,10 @@ namespace Spdx.Compliance {
                 finding = new(Review, DeprecatedId);
             else if(listed)
                 finding = new(Allow, ListedAllow);
-            else if(profile.LegacyNotice is { } notice && notice.License == id)
+            else if(profile.LegacyNotice is { } notice && notice.License == id) {
+                budget?.TakeWork(span: span);
                 finding = CheckNotice(notice, delivery);
+            }
             else
                 finding = new(Review, NoPolicyRule);
             return finding with { CanonicalLicenseId = entry!.Identifier, IsDeprecated = entry.IsDeprecated };
@@ -176,7 +195,7 @@ namespace Spdx.Compliance {
         }
     }
     sealed class ExpressionEvaluation(CompliancePolicy policy, PolicyProfile profile, ComplianceContext context, SpdxParsedExpression syntax,
-        CancellationToken token) {
+        CancellationToken token, EvidenceBudget? budget = null) {
         readonly Dictionary<SpdxReferenceExpression, SpdxReferenceResolution> resolutions = new();
         Dictionary<(int Start, int Length), int>? selections;
         internal ComplianceFinding Run() {
@@ -218,17 +237,23 @@ namespace Spdx.Compliance {
         void ResolveReferences() {
             if(context.References is not { } references)
                 return;
-            foreach(var resolution in references.Resolve(syntax, context.Document, token)) {
+            foreach(var resolution in references.Resolve(syntax, context.Document, token, budget)) {
                 token.ThrowIfCancellationRequested();
                 resolutions.Add(resolution.Occurrence, resolution);
             }
         }
         internal static IEnumerable<(ComplianceFinding Finding, string Term)> FindPresence(SpdxParsedExpression syntax,
             CompliancePolicy policy, PolicyPresence prohibited, CancellationToken token) {
+            foreach(var (finding, term, _, original) in FindPresenceFacts(syntax, policy, prohibited, token))
+                yield return (WithOperand(finding, syntax.SourceText, original.Span, original.Kind, token), term);
+        }
+        internal static IEnumerable<(ComplianceFinding Finding, string Term, TermRewrite Rewrite, SpdxExpressionNode Original)> FindPresenceFacts(
+            SpdxParsedExpression syntax, CompliancePolicy policy, PolicyPresence prohibited, CancellationToken token, EvidenceBudget? budget = null) {
             if(prohibited.IsEmpty)
                 yield break;
             SpdxLicenseExpression? paired = null;
             foreach(var node in syntax.Root.EnumerateNodes(token)) {
+                budget?.TakeWork(span: node.Span);
                 if(node == paired)
                     continue;
                 SpdxExpressionNode originalLeft = node;
@@ -240,27 +265,21 @@ namespace Spdx.Compliance {
                     continue;
                 if(policy.Rules.Terms.RewriteAtom(node) is not { } rewrite)
                     continue;
-                foreach(var (key, onOriginalLeft) in rewrite.PresenceTerms()) {
-                    if(!prohibited.Contains(key))
-                        continue;
-                    var finding = PresenceFinding(rewrite, key, prohibited.Global.Contains(key));
+                foreach(var (match, key, onOriginalLeft) in prohibited.Find(rewrite, token, budget, node.Span)) {
+                    var finding = match;
                     if(node is SpdxWithExpression with && !onOriginalLeft)
                         finding = finding with { LicenseSpan = with.Operand.Span, ExceptionSpan = with.ExceptionSpan };
-                    yield return (OnNode(finding, onOriginalLeft ? originalLeft : node, syntax.SourceText), key);
+                    var source = onOriginalLeft ? originalLeft : node;
+                    yield return (finding, key, rewrite, source);
                 }
             }
         }
-        internal static ComplianceFinding PresenceFinding(TermRewrite rewrite, string key, bool global) {
-            var finding = new ComplianceFinding(Deny, ProhibitedPresence);
-            return global || rewrite.RuleTarget is not null || (rewrite.Original.Exception is not null && key == rewrite.Original.Text)
-                ? finding with { TermAlias = rewrite.Evidence(), ProhibitedTerm = key }
-                : finding;
-        }
         ComplianceFinding Visit(SpdxExpressionNode node, SpdxOrExpression? outer = null) {
             token.ThrowIfCancellationRequested();
+            budget?.TakeWork(span: node.Span);
             var finding = node switch {
                 SpdxLicenseExpression license => policy.Rules.Terms.RewriteAtom(license) is { } rewrite
-                    ? ComplianceEngine.EvaluateTerm(profile, context, rewrite, token) : new(Review, UnknownId),
+                    ? ComplianceEngine.EvaluateTerm(profile, context, rewrite, token, budget, node.Span) : new(Review, UnknownId),
                 SpdxReferenceExpression reference => Reference(reference),
                 SpdxWithExpression pair => Pair(pair),
                 SpdxGroupExpression group => Group(group, outer),
@@ -268,16 +287,22 @@ namespace Spdx.Compliance {
                 SpdxOrExpression or => VisitOr(or, outer),
                 _ => throw new InvalidOperationException()
             };
-            return OnNode(finding, node, syntax.SourceText);
+            return WithOperand(finding, syntax.SourceText, node.Span, node.Kind, token, budget);
         }
-        static ComplianceFinding OnNode(ComplianceFinding finding, SpdxExpressionNode node, string source) {
-            return finding with { Operand = source.Substring(node.Span.Start, node.Span.Length), Span = node.Span, Kind = node.Kind };
+        internal static ComplianceFinding WithOperand(ComplianceFinding finding, string source, SpdxSourceSpan span,
+            SpdxExpressionKind kind, CancellationToken token, EvidenceBudget? budget = null) {
+            token.ThrowIfCancellationRequested();
+            budget?.TakeProjectedCharacters(span.Length, span);
+            string operand = source.Substring(span.Start, span.Length);
+            return finding with { Operand = operand, Span = span, Kind = kind };
         }
         ComplianceFinding Group(SpdxGroupExpression group, SpdxOrExpression? outer) {
             var inner = Visit(group.Inner, outer);
             return new(inner.Decision, inner.Reason) { Children = [inner] };
         }
         ImmutableArray<ComplianceFinding> Children(IReadOnlyList<SpdxExpressionNode> operands) {
+            token.ThrowIfCancellationRequested();
+            budget?.TakeWork(operands.Count);
             var children = ImmutableArray.CreateBuilder<ComplianceFinding>(operands.Count);
             foreach(var operand in operands)
                 children.Add(Visit(operand));
@@ -286,7 +311,7 @@ namespace Spdx.Compliance {
         ComplianceFinding Pair(SpdxWithExpression pair) {
             var result = new ComplianceFinding(Review, PairUnlisted);
             if(policy.Rules.Terms.RewriteAtom(pair) is { } rewrite)
-                result = ComplianceEngine.EvaluateTerm(profile, context, rewrite, token);
+                result = ComplianceEngine.EvaluateTerm(profile, context, rewrite, token, budget, pair.Span);
             if(pair.Operand is SpdxReferenceExpression reference)
                 result = result with { Children = [Visit(reference)] };
             return result with { LicenseSpan = pair.Operand.Span, ExceptionSpan = pair.ExceptionSpan };
@@ -294,7 +319,9 @@ namespace Spdx.Compliance {
         ComplianceFinding Reference(SpdxReferenceExpression node) {
             resolutions.TryGetValue(node, out var match);
             var definition = match?.Definition;
-            string id = "LicenseRef-" + node.LicenseId;
+            const string prefix = "LicenseRef-";
+            budget?.TakeProjectedCharacters(prefix.Length + node.LicenseId.Length, node.Span);
+            string id = prefix + node.LicenseId;
             string? digest = definition is null ? null : context.References!.GetDigest(definition);
             bool approved = digest is not null && policy.Rules.Approves(definition!.DocumentIdentity, id, digest);
             var reason = match?.Status switch {
@@ -339,13 +366,17 @@ namespace Spdx.Compliance {
                 return SelectByText(children, legacyText);
             return Any(children);
         }
-        static ComplianceFinding Any(ImmutableArray<ComplianceFinding> children) {
+        ComplianceFinding Any(ImmutableArray<ComplianceFinding> children) {
+            token.ThrowIfCancellationRequested();
             var choices = ImmutableArray.CreateBuilder<string>();
             bool allDenied = true;
             foreach(var child in children) {
+                token.ThrowIfCancellationRequested();
                 allDenied &= child.Decision == Deny;
-                if(child.Decision is Allow or Conditional)
+                if(child.Decision is Allow or Conditional) {
+                    budget?.TakeWork(span: child.Span);
                     choices.Add(child.Operand!);
+                }
             }
             var result = choices.Count > 0 ? new ComplianceFinding(Conditional, ChoiceRequired) { Choices = choices.ToImmutable() }
                 : allDenied ? new(Deny, OrAllDenied) : new(Review, OrUnresolved);

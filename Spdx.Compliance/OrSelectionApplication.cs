@@ -30,17 +30,19 @@ namespace Spdx.Compliance {
             return output.ToString();
         }
         internal static OrSelectionApplication Create(SpdxParsedExpression expression,
-            Dictionary<(int Start, int Length), int> selections, CancellationToken token) {
+            Dictionary<(int Start, int Length), int> selections, CancellationToken token, EvidenceBudget? budget = null) {
             var open = ImmutableArray.CreateBuilder<SpdxOrExpression>();
             var root = Retain(expression.Root);
             token.ThrowIfCancellationRequested();
             return new(expression, root, open.ToImmutable());
             OrSelectionNode Retain(SpdxExpressionNode original) {
                 token.ThrowIfCancellationRequested();
+                budget?.TakeWork(span: original.Span);
                 switch(original) {
                     case SpdxOrExpression or:
                         if(selections.TryGetValue((or.Span.Start, or.Span.Length), out int index))
                             return Retain(or.Operands[index]);
+                        budget?.TakeWork(span: or.Span);
                         open.Add(or);
                         return RetainOperands(or, or.Operands);
                     case SpdxAndExpression and:
@@ -54,6 +56,7 @@ namespace Spdx.Compliance {
                 }
             }
             OrSelectionNode RetainOperands(SpdxExpressionNode original, IReadOnlyList<SpdxExpressionNode> operands) {
+                budget?.TakeWork(operands.Count, original.Span);
                 var children = ImmutableArray.CreateBuilder<OrSelectionNode>(operands.Count);
                 foreach(var operand in operands)
                     children.Add(Retain(operand));

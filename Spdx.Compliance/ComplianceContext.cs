@@ -70,8 +70,16 @@ namespace Spdx.Compliance {
                 }
             }
         }
-        internal IReadOnlyList<SpdxReferenceResolution> Resolve(SpdxParsedExpression expression, string? document, CancellationToken token) {
-            return document is not null && documents.Contains(document) ? context.Resolve(expression, document, token) : [];
+        internal IReadOnlyList<SpdxReferenceResolution> Resolve(SpdxParsedExpression expression, string? document, CancellationToken token,
+            EvidenceBudget? budget) {
+            if(document is null || !documents.Contains(document))
+                return [];
+            if(budget is not null) {
+                // Reserve the resolver's traversal and the per-reference results before it creates the snapshot.
+                foreach(var node in expression.Root.EnumerateNodes(token))
+                    budget.TakeWork(node is SpdxReferenceExpression ? 2 : 1, node.Span);
+            }
+            return context.Resolve(expression, document, token);
         }
         internal string GetDigest(SpdxLicenseDefinition definition) {
             return digests[definition];
