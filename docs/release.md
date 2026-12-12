@@ -47,7 +47,7 @@ RestoreSource when supplied. Use `-DependencySource <feed>` to select a separate
 containing the intended dependency packages. Verify Compliance 0.5.0 with the
 minimum dependency versions declared by the package,
 [Spdx.Expressions 1.2.0](https://www.nuget.org/packages/Spdx.Expressions/1.2.0) and
-[NuGet.Versioning 8.0.0](https://www.nuget.org/packages/NuGet.Versioning/8.0.0).
+[NuGet.Versioning 8.0.1](https://www.nuget.org/packages/NuGet.Versioning/8.0.1).
 The release consumer exercises policy evaluation, CycloneDX, flat review, attributed
 license evidence and JSON selection replay with those dependencies.
 

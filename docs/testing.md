@@ -380,7 +380,7 @@ they are not links to files shipped in the repository.
 
 ### Spdx.Compliance 0.5.0
 
-On 12 December 2026 the local Windows candidate passed `eng/verify.ps1` with
+On 12 December 2026 the initial Windows candidate passed `eng/verify.ps1` with
 SDK 10.0.405. Debug and Release each passed 1,025 Compliance and 896 Expressions
 tests. The pipeline verified formatting, documentation, release scripts and
 the packaged examples, including `--persistence`. The isolated Compliance
@@ -401,6 +401,12 @@ deeply grouped expressions the projection limit stopped evaluation at component
 index 270 in each mode. All 600 occurrences remained in the reports. A separate
 sweep exercised 91,902 combinations of document fields, modes and limited budgets.
 These results describe the tested inputs. Work units can change across releases.
+
+Later on 12 December 2026, a local Windows build with the updated package README
+passed `eng/compliance-package-smoke.ps1`. The isolated consumer restored
+Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.1 from a local feed. The check
+verified the packaged README and dependency versions and ran all five example
+modes and both documentation programs.
 
 For distribution status and artifact checksums see
 [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.5.0) and the

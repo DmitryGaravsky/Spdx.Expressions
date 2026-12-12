@@ -113,8 +113,6 @@ occurrences and does not issue a release approval.
   throw `NotSupportedException`. Store the original inputs and explicit selections
   to run the evaluation again. Export diagnostic details and source keys explicitly.
 
-Version 0.5.0 declares minimum dependency versions of Spdx.Expressions 1.2.0 and
-NuGet.Versioning 8.0.0.
 The application supplies all policy data and evidence. Evaluation performs no network
 or filesystem access.
 
