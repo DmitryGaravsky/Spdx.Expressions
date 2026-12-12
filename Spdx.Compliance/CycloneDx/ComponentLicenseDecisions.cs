@@ -12,161 +12,271 @@ namespace Spdx.Compliance {
         internal sealed partial class EvidenceEvaluation {
             ImmutableArray<CycloneDxLicenseCause>.Builder? causes;
             HashSet<CycloneDxLicenseCause>? recorded;
+            ProjectedSource? primary;
+            ProjectedSource? observed;
+            bool singlePrimary;
+            int substantive;
+            DecisionFact? presence;
+            DecisionFact? rejection;
+            DecisionFact? related;
+            List<DecisionFact>? presenceHits;
+            bool rejectionRecorded;
+            bool presenceRecorded;
+            bool selectionRetained;
             internal ComponentCompliance Run(JsonElement component, ImmutableArray<CycloneDxComponentEvidence>.Builder? details,
                 CycloneDxOccurrenceOptions? options) {
                 if(details is not null) {
                     causes = ImmutableArray.CreateBuilder<CycloneDxLicenseCause>();
-                    recorded = new(new LicenseCauseEquality(token));
+                    recorded = new(new LicenseCauseEquality(token, budget.Work));
                 }
                 var declaration = Clone(component.Get("licenses"));
                 var evidence = component.Get("evidence");
                 var observations = Clone(evidence.Get("licenses"));
                 string declarationPointer = occurrence.Pointer + "/licenses";
                 string evidencePointer = occurrence.Pointer + "/evidence";
-                Collect(declaration, declarationPointer, CycloneDxLicenseRole.Primary);
-                if(evidence.ValueKind is JsonValueKind.Undefined or JsonValueKind.Object)
-                    Collect(observations, evidencePointer + "/licenses", CycloneDxLicenseRole.Observation);
+                bool legacy = details is null && interpretation is { Mode: CycloneDxConclusionMode.Legacy, AllPresence: false };
+                singlePrimary = declaration.ValueKind == JsonValueKind.Array && declaration.GetArrayLength() == 1;
+                var primaryEvaluation = ComplianceEngine.Result(policy, unselected, null, new(Unknown, LimitExceeded), complete: false);
+                string primaryPointer = declarationPointer;
+                Term term = default;
+                DecisionInputs? inputs = null;
+                ConclusionEvaluation? comparison = null;
+                DecisionFact? conflict = null;
+                CorrectionFinding? correction = null;
+                CorrectionClaim claim = default;
+                ImmutableArray<CycloneDxLicenseSource> retained = [];
+                bool applicable = false;
+                bool startedPresence = false;
+                if(budget.WorkStop is { } workStop)
+                    Skip(occurrence.Pointer, workStop);
+                else if(budget.ProjectionStop is { } projectionStop)
+                    Skip(occurrence.Pointer, projectionStop);
                 else {
-                    var malformed = Clone(evidence);
-                    AddSource(evidencePointer, CycloneDxLicenseRole.Observation, CycloneDxLicenseForm.Collection,
-                        malformed, malformed, new(WrongField, Invalid));
-                }
-                bool singlePrimary = declaration.ValueKind == JsonValueKind.Array && declaration.GetArrayLength() == 1;
-                ProjectedSource? primary = null;
-                ProjectedSource? observed = null;
-                int substantive = 0;
-                foreach(var source in sources) {
-                    token.ThrowIfCancellationRequested();
-                    if(source.Role == CycloneDxLicenseRole.Primary) {
-                        if(singlePrimary && source.ValidShape)
-                            primary = source;
+                    try {
+                        budget.Work.TakeWork();
+                        Collect(declaration, declarationPointer, CycloneDxLicenseRole.Primary);
+                        term = primary?.Term ?? ReadDeclaration(declaration);
+                        primaryPointer = primary?.Pointer ?? declarationPointer;
+                        activePointer = primaryPointer;
+                        if(legacy && context.OrSelections is { } batch &&
+                            (context.SelectedBranch is not null || SelectionBinding.HasKnownMismatch(batch, term.Text, token))) {
+                            rejection = new(primaryPointer, new(Invalid, SelectionMismatch) { Selection = context.SelectedBranch }, term.Text);
+                        }
+                        var primaryContext = legacy ? context : unselected;
+                        primaryEvaluation = EvaluatePrimary(term, primary, primaryContext, null, useCached: !legacy, legacy: legacy);
+                        if(!primaryEvaluation.IsComplete)
+                            exhausted ??= DecisionFact.From(primaryPointer, primaryEvaluation);
+                        if(primary is not null && primaryContext == unselected)
+                            primary.Independent = primaryEvaluation;
+                        if(legacy) {
+                            startedPresence = true;
+                            ComplianceEngine.TryProfile(policy, context, out var prohibited);
+                            if(primary is { Malformed: false } && !prohibited.IsEmpty)
+                                ReadPresence(primary, prohibited, null, firstOnly: true);
+                        }
+                        if(budget.ProjectionStop is null) {
+                            activePointer = occurrence.Pointer + "/properties";
+                            if(primary?.Skipped != true)
+                                correction = ReadCorrection(component, policy, token, out claim, options, budget.Work, term.Text);
+                            if(evidence.ValueKind is JsonValueKind.Undefined or JsonValueKind.Object)
+                                Collect(observations, evidencePointer + "/licenses", CycloneDxLicenseRole.Observation);
+                            else if(!legacy) {
+                                var malformed = Clone(evidence);
+                                AddSource(evidencePointer, CycloneDxLicenseRole.Observation, CycloneDxLicenseForm.Collection,
+                                    malformed, malformed, new(WrongField, Invalid));
+                            }
+                        }
+                        if(legacy) {
+                            if(budget.ProjectionStop is null && term.Text is not null && primaryEvaluation.IsComplete &&
+                                primaryEvaluation.Finding.Reason != ProfileUnconfigured)
+                                conflict = FindLegacyConflict(primary!, primaryPointer);
+                        }
+                        else {
+                            applicable = interpretation.Mode != CycloneDxConclusionMode.Legacy && unvisitedObservationEntries is null &&
+                                substantive == 1 && CanAssessRole(primary, "concluded") && CanAssessRole(observed, "declared");
+                            var primaryFact = DecisionFact.From(primaryPointer, primaryEvaluation);
+                            var binding = BindChoices(primaryFact, term, applicable, out var primaryBinding, out bool hasContextChoice);
+                            if(applicable && observed?.Comparable is not null) {
+                                activePointer = observed.Pointer;
+                                observed.Independent = EvaluatePrimary(observed.Term, observed, unselected, null);
+                                related = DecisionFact.From(observed.Pointer, observed.Independent);
+                                if(rejection?.Key == observed.Pointer)
+                                    rejection = RejectChoice(related);
+                            }
+                            startedPresence = true;
+                            var pairPresence = FindPresence(applicable ? observed : null);
+                            if(budget.ProjectionStop is null) {
+                                if(applicable && exhausted is null)
+                                    comparison = Compare(primary!, observed!, hasContextChoice, binding, pairPresence);
+                                if(comparison is not null) {
+                                    inputs = comparison.Inputs;
+                                    if(!hasContextChoice)
+                                        rejection = inputs.Rejection;
+                                }
+                                if(context.SelectedBranch is not null && !IsMixedChoice(hasContextChoice) || primaryBinding.Entries is not null) {
+                                    activePointer = primaryPointer;
+                                    var selectedContext = context.OrSelections is not null ? unselected : context;
+                                    var selected = EvaluatePrimary(term, primary, selectedContext, primaryBinding.Entries, useCached: false);
+                                    if(selected.Finding.Reason == SelectionMismatch)
+                                        rejection ??= DecisionFact.From(primaryPointer, selected);
+                                    else
+                                        primaryEvaluation = selected;
+                                }
+                                if(comparison is not null && hasContextChoice)
+                                    inputs = inputs! with {
+                                        Primary = DecisionFact.From(primaryPointer, primaryEvaluation),
+                                        Related = comparison.Inputs.Primary,
+                                        UseRelatedOutcome = false
+                                    };
+                            }
+                            RecordAnalysis(primaryEvaluation, primaryPointer, comparison);
+                            if(budget.ProjectionStop is null) {
+                                conflict = comparison is not null ? PairConflict(comparison, observed!, hasContextChoice) :
+                                    applicable ? null : FindConflicts(primary, substantive);
+                                RecordPresenceCauses();
+                            }
+                            retained = PublishSources(details, comparison);
+                        }
                     }
-                    else if(IsSubstantive(source)) {
-                        substantive++;
-                        observed = source;
+                    catch(EvidenceLimitException error) {
+                        string pointer = error.SourceKey ?? activePointer;
+                        if(error.CompletedFinding is { } completed && pointer == primaryPointer)
+                            primaryEvaluation = ComplianceEngine.Result(policy, unselected, term.Text, completed);
+                        else if(error.CompletedFinding is { } completedRelated && applicable && observed?.Pointer == pointer)
+                            related = DecisionFact.From(pointer, completedRelated, observed.Term.Text);
+                        Stop(error);
+                        if(!startedPresence && budget.WorkStop is null)
+                            FindPresenceAfterProjectionStop(applicable ? observed : null);
+                        retained = RetainPublishedSources(details);
                     }
-                    if(source.Evaluation is { } fieldEvaluation && (source.Malformed || !fieldEvaluation.IsComplete))
-                        Record(DecisionFact.From(source.Pointer, fieldEvaluation));
                 }
-                var term = primary?.Term ?? ReadDeclaration(declaration);
-                string primaryPointer = primary?.Pointer ?? declarationPointer;
-                bool primaryConcluded = HasRole(primary, "concluded");
-                bool paired = interpretation.Mode != CycloneDxConclusionMode.Legacy && unvisitedObservationEntries is null &&
-                    substantive == 1 && primaryConcluded && HasRole(observed, "declared");
-                bool applicable = paired && CanAssessPair(primary!) && CanAssessPair(observed!);
-                bool hasContextChoice = context.OrSelections is not null || context.SelectedBranch is not null;
-                bool mixed = requested is not null && hasContextChoice ||
-                    context.OrSelections is not null && context.SelectedBranch is not null;
-                var comparison = applicable && exhausted is null ? Compare(primary!, observed!, hasContextChoice) : null;
-                var correction = ReadCorrection(component, policy, token, out var claim, options);
+                var fact = DecisionFact.From(primaryPointer, primaryEvaluation);
                 var correctionFailure = CorrectionFailure(occurrence, correction);
-                var target = paired ? observed : primary;
-                var binding = comparison is null && !mixed
-                    ? BindProjectedSelection(primary, observed, primaryPointer, substantive, paired, out target) : default;
-                var primaryBinding = !paired ? binding : default;
-                if(!mixed && context.OrSelections is { } batch) {
-                    var selection = new ConclusionSelection(primaryPointer, batch);
-                    primaryBinding = ComplianceEngine.BindSelection(selection, primaryPointer, term.Text, primary?.Comparable,
-                        primary?.Unavailable == true, token);
-                }
-                var primaryContext = mixed || context.OrSelections is not null ? unselected : context;
-                var primaryEvaluation = comparison is not null && !hasContextChoice
-                    ? WithoutPresence(comparison.ConcludedEvaluation) : EvaluatePrimary(term, primary, primaryContext, primaryBinding.Entries);
-                var primaryFact = DecisionFact.From(primaryPointer, primaryEvaluation);
-                var rejection = ReadRejection(primaryFact, primary, requested is null ? primary : target,
-                    binding.Rejected || primaryBinding.Rejected || mixed);
-                if(primaryEvaluation.Finding.Reason == SelectionMismatch) {
-                    primaryEvaluation = EvaluatePrimary(term, primary, unselected, null);
-                    primaryFact = DecisionFact.From(primaryPointer, primaryEvaluation);
-                }
-                var inputs = comparison?.Inputs ?? new DecisionInputs(primaryFact);
-                if(comparison is null || hasContextChoice) {
-                    var related = comparison is not null ? comparison.Inputs.Primary :
-                        applicable && observed?.Comparable is not null
-                            ? DecisionFact.From(observed.Pointer, EvaluateSource(observed.Term, observed.Field, unselected)) : null;
-                    inputs = inputs with { Primary = primaryFact, Related = related, UseRelatedOutcome = false };
-                    if(related is not null && comparison is null)
-                        Record(related);
-                }
-                if(comparison is not null) {
-                    foreach(var cause in comparison.Causes) {
-                        token.ThrowIfCancellationRequested();
-                        Record(DecisionFact.From(cause.Source.Key, cause.Finding, cause.Source.Expression.SourceText, cause.ProhibitedTerm));
-                    }
-                }
-                Record(primaryFact);
-                if(rejection is not null)
-                    Record(rejection);
-                if(exhausted is not null)
-                    Record(exhausted);
-                if(firstSkipped is not null && firstSkipped != exhausted?.Key)
-                    Record(new(firstSkipped, new(Unknown, LimitExceeded)));
-                var conflict = comparison is null ? applicable ? null : FindConflicts(primary, substantive)
-                    : PairConflict(comparison, observed!, hasContextChoice);
-                var presence = FindPresence(primary, applicable ? observed : null, comparison is not null);
+                var pending = exhausted is null ? PendingCorrection(fact, term, occurrence, policy, correction, claim) : null;
+                inputs ??= new(fact) { Related = related };
                 inputs = inputs with {
-                    Presence = inputs.Presence ?? presence,
+                    Presence = presence ?? inputs.Presence,
                     Rejection = rejection ?? inputs.Rejection,
                     Exhaustion = exhausted,
                     Conflict = conflict,
                     CorrectionFailure = correctionFailure,
-                    PendingCorrection = PendingCorrection(primaryFact, term, occurrence, policy, correction, claim)
+                    PendingCorrection = pending
                 };
-                var resolution = DecisionResolution.Resolve(inputs);
+                if(legacy && presence is { } legacyPresence) {
+                    var finding = primary?.Term.Kind == TermKind.Name ? legacyPresence.Finding with {
+                        Operand = null,
+                        Children = context.OrSelections is null ? [] : [new(Invalid, SelectionMismatch) { Selection = context.SelectedBranch }]
+                    } : legacyPresence.Finding with { Children = [fact.Finding], Selection = context.SelectedBranch };
+                    fact = legacyPresence with { Finding = finding };
+                }
+                var resolution = legacy && localLimits.Count == 0
+                    ? DecisionResolution.ResolveLegacy(fact, conflict, exhausted is null, correctionFailure, pending,
+                        preserveLegacyActions: policy.Identity.SchemaVersion == 1)
+                    : DecisionResolution.Resolve(inputs);
                 var evaluation = resolution.Project(primaryEvaluation);
-                if(correctionFailure is not null)
-                    Record(resolution.Effective.Finding.Reason == CorrectionMismatch ? resolution.Effective : correctionFailure);
-                var effectiveCause = new CycloneDxLicenseCause(resolution.Effective.Key, evaluation.Finding, resolution.Effective.ProhibitedTerm);
-                Publish(details, comparison, effectiveCause, evaluation.ActionSourceKey);
+                Publish(details, comparison, retained, resolution, evaluation, correctionFailure);
                 token.ThrowIfCancellationRequested();
                 return new(occurrence, declaration, observations, evaluation, correction);
             }
-            ConclusionEvaluation? Compare(ProjectedSource primary, ProjectedSource observed, bool hasContextChoice) {
+            bool IsMixedChoice(bool hasContextChoice) {
+                return requested is not null && hasContextChoice ||
+                    context.OrSelections is not null && context.SelectedBranch is not null;
+            }
+            SelectionBinding BindChoices(DecisionFact primaryFact, Term term, bool paired, out SelectionBinding primaryBinding,
+                out bool hasContextChoice) {
+                hasContextChoice = context.OrSelections is not null || context.SelectedBranch is not null;
+                var target = paired ? observed : primary;
+                bool mixed = IsMixedChoice(hasContextChoice);
+                activePointer = target?.Pointer ?? primaryFact.Key;
+                if(requested is not null) {
+                    const int textUnitsPerWork = 4096;
+                    long length = (long)requested.SourceKey.Length + requested.Selections.SourceText.Length;
+                    budget.Work.TakeWork(requested.Selections.Selections.Length + (length + textUnitsPerWork - 1) / textUnitsPerWork);
+                    selectionRetained = true;
+                }
+                var binding = mixed ? default : BindProjectedSelection(primary, observed, primaryFact.Key, substantive, paired, out target);
+                primaryBinding = !paired ? binding : default;
+                if(!mixed && context.OrSelections is { } batch) {
+                    activePointer = primaryFact.Key;
+                    primaryBinding = SelectionBinding.Bind(batch, term.Text, primary?.Comparable, primary?.Unavailable == true, token, budget.Work);
+                }
+                if(binding.Rejected || primaryBinding.Rejected || mixed) {
+                    var rejectedSource = requested is null ? primary : target;
+                    // A known mismatch can precede the independent assessment of the observed declaration.
+                    if(rejectedSource is null || rejectedSource == primary)
+                        rejection = RejectChoice(primaryFact);
+                    else if(rejectedSource.Independent is { } independent)
+                        rejection = RejectChoice(DecisionFact.From(rejectedSource.Pointer, independent));
+                    else {
+                        var mismatch = new ComplianceFinding(Invalid, SelectionMismatch) { Selection = context.SelectedBranch };
+                        rejection = new(rejectedSource.Pointer, mismatch, rejectedSource.Term.Text);
+                    }
+                }
+                return binding;
+            }
+            DecisionFact RejectChoice(DecisionFact basis) {
+                var finding = ComplianceEngine.RejectSelection(basis.Finding, context.SelectedBranch);
+                return basis with { Finding = finding };
+            }
+            ConclusionEvaluation? Compare(ProjectedSource primary, ProjectedSource observed, bool hasContextChoice,
+                SelectionBinding binding, List<DecisionFact>? pairPresence) {
                 if(primary.Comparable is not { } conclusion || observed.Comparable is not { } original)
                     return null;
+                activePointer = observed.Pointer;
                 string? scope = string.IsNullOrWhiteSpace(unselected.Document) ? null : unselected.Document;
                 var declaredSource = new ComplianceExpressionSource(observed.Pointer, original, scope);
                 var concludedSource = new ComplianceExpressionSource(primary.Pointer, conclusion, scope);
                 var trust = interpretation.Mode == CycloneDxConclusionMode.AcceptUniqueSelection && !hasContextChoice
                     ? ConclusionTrustMode.AcceptUniqueSelection : ConclusionTrustMode.Audit;
-                return ComplianceEngine.EvaluateConclusionCore(declaredSource, concludedSource, policy, unselected,
-                    trust, hasContextChoice ? null : requested, token);
+                var evaluation = new ConclusionPolicyEvaluation(declaredSource, concludedSource, policy, unselected, trust, token, budget.Work);
+                budget.Work.TakeWork(pairPresence?.Count ?? 0);
+                try {
+                    return evaluation.Run(hasContextChoice ? null : requested, observed.Independent, primary.Independent, PresenceFacts(),
+                        hasContextChoice ? default(SelectionBinding) : binding);
+                }
+                catch(EvidenceLimitException error) {
+                    if(evaluation.CompletedComparison is { } completed) {
+                        var agreement = ConclusionPolicyEvaluation.GetAgreement(completed, trust);
+                        var disagreement = ConclusionPolicyEvaluation.GetDisagreement(completed, agreement, binding.Rejected, complete: true);
+                        if(disagreement is not null)
+                            AddKnownCause(new(primary.Pointer, disagreement, primary.Term.Text));
+                        if(agreement is not (ConclusionAgreement.SuppliedSelection or ConclusionAgreement.InferredSelection))
+                            error.CompletedFinding = null;
+                    }
+                    throw;
+                }
+                IEnumerable<(ComplianceExpressionSource Source, ComplianceFinding Finding, string Term)> PresenceFacts() {
+                    if(pairPresence is null)
+                        yield break;
+                    foreach(var hit in pairPresence) {
+                        token.ThrowIfCancellationRequested();
+                        yield return (hit.Key == observed.Pointer ? declaredSource : concludedSource, hit.Finding, hit.ProhibitedTerm!);
+                    }
+                }
             }
-            static bool HasRole(ProjectedSource? source, string acknowledgement) {
+            static bool CanAssessRole(ProjectedSource? source, string acknowledgement) {
+                // A limit can leave an expression unavailable. A known non-expression cannot form a pair.
                 return source is { IsExpressionSlot: true, ValidShape: true, EligibleAcknowledgementPlacement: true } &&
-                    source.Acknowledgement == acknowledgement;
-            }
-            static bool CanAssessPair(ProjectedSource source) {
-                return source.Unavailable || source.Comparable is not null;
+                    source.Acknowledgement == acknowledgement && (source.Unavailable || source.Comparable is not null);
             }
             SelectionBinding BindProjectedSelection(ProjectedSource? primary, ProjectedSource? observed, string primaryPointer,
                 int substantive, bool paired, out ProjectedSource? target) {
                 target = paired ? observed : primary;
                 if(requested is null)
                     return default;
-                bool knownCandidate = substantive == 1 && HasRole(observed, "declared");
+                bool knownCandidate = substantive == 1 && CanAssessRole(observed, "declared");
                 bool roleUnavailable = unvisitedObservationEntries.HasValue &&
-                    interpretation.Mode != CycloneDxConclusionMode.Legacy && HasRole(primary, "concluded") &&
+                    interpretation.Mode != CycloneDxConclusionMode.Legacy && CanAssessRole(primary, "concluded") &&
                     (substantive == 0 || knownCandidate);
                 if(roleUnavailable && knownCandidate && requested.SourceKey == observed!.Pointer)
                     target = observed;
                 else if(roleUnavailable && substantive == 0 && IsUnvisitedObservationKey(requested.SourceKey))
                     return new(null, SelectionBindingStatus.Unavailable);
                 string expectedKey = target?.Pointer ?? primaryPointer;
-                var binding = ComplianceEngine.BindSelection(requested, expectedKey, target?.Term.Text, target?.Comparable,
-                    target?.Unavailable == true, token);
+                var binding = SelectionBinding.Bind(requested, expectedKey, target?.Term.Text, target?.Comparable,
+                    target?.Unavailable == true, token, budget.Work);
                 // A checked batch remains conditional until the source's role is known.
                 return roleUnavailable && !binding.Rejected ? new(null, SelectionBindingStatus.Unavailable) : binding;
-            }
-            DecisionFact? ReadRejection(DecisionFact primaryFact, ProjectedSource? primary, ProjectedSource? target, bool rejected) {
-                if(primaryFact.Finding.Reason == SelectionMismatch)
-                    return primaryFact;
-                if(!rejected)
-                    return null;
-                var independent = target is not null && target != primary
-                    ? DecisionFact.From(target.Pointer, EvaluatePrimary(target.Term, target, unselected, null)) : primaryFact;
-                var finding = ComplianceEngine.RejectSelection(independent.Finding, context.SelectedBranch);
-                return independent with { Finding = finding };
             }
             bool IsUnvisitedObservationKey(string key) {
                 string prefix = occurrence.Pointer + "/evidence/licenses/";
@@ -184,11 +294,17 @@ namespace Spdx.Compliance {
                 return slot.SequenceEqual("/expression") || slot.SequenceEqual("/license/id");
             }
             ComplianceEvaluation EvaluatePrimary(Term term, ProjectedSource? primary, ComplianceContext primaryContext,
-                Dictionary<(int Start, int Length), int>? entries) {
-                if(primary?.Unavailable == true)
-                    return primary.Evaluation ?? ComplianceEngine.Result(policy, unselected, null, new(Unknown, LimitExceeded), complete: false);
+                Dictionary<(int Start, int Length), int>? entries, bool useCached = true, bool legacy = false) {
+                if(primary?.Unavailable == true) {
+                    var unavailable = primary.Evaluation?.Finding ?? new(Unknown, LimitExceeded);
+                    return ComplianceEngine.ProjectFieldFailure(primary.Term.Text, policy, primaryContext, unavailable, token, complete: false);
+                }
                 if(entries is not null && primary?.Comparable is { } syntax && policy.Rules.GetProfile(context.Profile) is { } profile)
-                    return ComplianceEngine.EvaluateBoundExpression(syntax, policy, profile, primaryContext, entries, token);
+                    return ComplianceEngine.EvaluateBoundExpression(syntax, policy, profile, primaryContext, entries, token, budget.Work);
+                if(useCached && primary?.Independent is { } independent)
+                    return independent;
+                if(legacy)
+                    return EvaluateTerm(term, occurrence, policy, primaryContext, token, primary?.Field, legacyPresence: true, budget.Work);
                 return EvaluateSource(term, primary?.Field, primaryContext);
             }
             DecisionFact? PairConflict(ConclusionEvaluation comparison, ProjectedSource observed, bool hasContextChoice) {
@@ -203,45 +319,123 @@ namespace Spdx.Compliance {
                 var findingWithObservation = conflict.Finding with { ConflictingObservations = [observed.Term.Text!] };
                 return conflict with { Finding = findingWithObservation };
             }
-            DecisionFact? FindPresence(ProjectedSource? primary, ProjectedSource? paired, bool pairAlreadyChecked) {
+            void FindPresenceAfterProjectionStop(ProjectedSource? paired) {
+                try {
+                    FindPresence(paired);
+                }
+                catch(EvidenceLimitException error) {
+                    Stop(error);
+                }
+            }
+            List<DecisionFact>? FindPresence(ProjectedSource? paired) {
                 ComplianceEngine.TryProfile(policy, context, out var prohibited);
                 if(prohibited.IsEmpty)
                     return null;
-                DecisionFact? first = null;
-                if(paired is not null && !pairAlreadyChecked) {
-                    var declared = ReadPresence(paired, prohibited);
-                    var concluded = ReadPresence(primary!, prohibited);
-                    first = declared ?? concluded;
+                List<DecisionFact>? pairHits = null;
+                if(paired is not null) {
+                    pairHits = new();
+                    ReadPresence(paired, prohibited, pairHits);
+                    ReadPresence(primary!, prohibited, pairHits);
+                }
+                if(!interpretation.AllPresence) {
+                    if(paired is null && primary is { Malformed: false })
+                        ReadPresence(primary, prohibited, null);
+                    return pairHits;
                 }
                 foreach(var source in sources) {
                     token.ThrowIfCancellationRequested();
+                    activePointer = source.Pointer;
+                    budget.Work.TakeWork();
                     if(paired is not null && (source == primary || source == paired))
                         continue;
-                    if(!interpretation.AllPresence && (source != primary || source.Malformed))
-                        continue;
-                    var current = ReadPresence(source, prohibited);
-                    first ??= current;
+                    ReadPresence(source, prohibited, null);
                 }
-                return first;
+                return pairHits;
             }
-            DecisionFact? ReadPresence(ProjectedSource source, PolicyPresence prohibited) {
-                DecisionFact? first = null;
+            void ReadPresence(ProjectedSource source, PolicyPresence prohibited, List<DecisionFact>? pairHits, bool firstOnly = false) {
+                activePointer = source.Pointer;
+                budget.Work.TakeWork();
                 if(source.Field?.Expression is { } expression) {
-                    foreach(var (finding, term) in ExpressionEvaluation.FindPresence(expression, policy, prohibited, token)) {
-                        var hit = Record(new(source.Pointer, finding, source.Term.Text, term));
-                        first ??= hit;
+                    foreach(var (finding, term, rewrite, original) in ExpressionEvaluation.FindPresenceFacts(expression, policy,
+                        prohibited, token, budget.Work)) {
+                        var hit = new DecisionFact(source.Pointer, finding with { Span = original.Span, Kind = original.Kind }, source.Term.Text, term);
+                        var prior = presence;
+                        presence ??= hit;
+                        if(budget.ProjectionStop is null) {
+                            try {
+                                var projected = ExpressionEvaluation.WithOperand(finding, expression.SourceText, original.Span,
+                                    original.Kind, token, budget.Work);
+                                if(rewrite.RuleTarget is not null)
+                                    projected = projected with { TermAlias = rewrite.Evidence(budget.Work, original.Span) };
+                                hit = hit with { Finding = projected };
+                            }
+                            catch(EvidenceLimitException error) {
+                                Stop(error);
+                            }
+                        }
+                        if(prior is null)
+                            presence = hit;
+                        RecordPresence(hit, pairHits);
+                        if(firstOnly)
+                            return;
                     }
                 }
                 else if(source.Term is { Kind: TermKind.Name, Text: { } name } && !source.Unavailable &&
                     policy.Rules.Names.TryGetValue(name, out var rule) && rule.License is { } target && !IsFileReference(name)) {
                     var rewrite = policy.Rules.Terms.Rewrite(new(target));
-                    foreach(var (match, key, _) in prohibited.Find(rewrite, token)) {
+                    foreach(var (match, key, _) in prohibited.Find(rewrite, token, budget.Work)) {
                         var finding = match with { Operand = name, AliasTarget = target };
-                        var hit = Record(new(source.Pointer, finding, name, key));
-                        first ??= hit;
+                        var hit = new DecisionFact(source.Pointer, finding, name, key);
+                        var prior = presence;
+                        presence ??= hit;
+                        if(budget.ProjectionStop is null && rewrite.RuleTarget is not null) {
+                            try {
+                                hit = hit with { Finding = finding with { TermAlias = rewrite.Evidence(budget.Work) } };
+                            }
+                            catch(EvidenceLimitException error) {
+                                Stop(error);
+                            }
+                        }
+                        if(prior is null)
+                            presence = hit;
+                        RecordPresence(hit, pairHits);
+                        if(firstOnly)
+                            return;
                     }
                 }
-                return first;
+            }
+            void RecordPresence(DecisionFact hit, List<DecisionFact>? pairHits) {
+                if(budget.ProjectionStop is not null || pairHits is null && causes is null)
+                    return;
+                budget.Work.TakeWork();
+                if(pairHits is not null) {
+                    pairHits.Add(hit);
+                }
+                if(causes is not null)
+                    (presenceHits ??= new()).Add(hit);
+            }
+            void RecordPresenceCauses() {
+                if(presenceHits is null)
+                    return;
+                foreach(var hit in presenceHits) {
+                    token.ThrowIfCancellationRequested();
+                    Record(hit);
+                    presenceRecorded = true;
+                }
+            }
+            DecisionFact? FindLegacyConflict(ProjectedSource original, string pointer) {
+                var rule = NameRule(original);
+                string? canonical = null;
+                foreach(var source in sources) {
+                    token.ThrowIfCancellationRequested();
+                    activePointer = source.Pointer;
+                    budget.Work.TakeWork();
+                    if(source.Role != CycloneDxLicenseRole.Observation || !source.ValidShape || source.FileOnly ||
+                        source.Skipped || source.Term.Text is not { } text || SameTerms(original, source, rule, ref canonical))
+                        continue;
+                    return new(pointer, new(Review, SourceConflict) { ConflictingObservations = [text] });
+                }
+                return null;
             }
             DecisionFact? FindConflicts(ProjectedSource? primary, int substantive) {
                 var texts = ImmutableArray.CreateBuilder<string>();
@@ -252,6 +446,8 @@ namespace Spdx.Compliance {
                 DecisionFact? repeated = null;
                 foreach(var source in sources) {
                     token.ThrowIfCancellationRequested();
+                    activePointer = source.Pointer;
+                    budget.Work.TakeWork();
                     if(source.Role != CycloneDxLicenseRole.Observation || !IsSubstantive(source))
                         continue;
                     if(source.Malformed && malformed is null)
@@ -266,8 +462,8 @@ namespace Spdx.Compliance {
                         continue;
                     if(!source.Malformed && SameTerms(primary, source, primaryRule, ref canonical))
                         continue;
-                    texts.Add(text);
                     var conflict = Record(new(source.Pointer, new(Review, SourceConflict)));
+                    texts.Add(text);
                     firstConflict ??= conflict;
                 }
                 var result = firstConflict ?? malformed ?? repeated;
@@ -285,11 +481,25 @@ namespace Spdx.Compliance {
                     var original = primary.Field?.Expression;
                     if(original is null && primaryRule?.License is { } alias)
                         original = SpdxLicenseFieldReader.Read(alias, policy.ParseOptions, token).Expression;
-                    canonical = original is null ? "" : Canonical(original);
+                    canonical = original is null ? "" : Canonical(original, primary.Pointer, primary.Field?.Expression is not null);
                 }
-                return canonical.Length != 0 && canonical == Canonical(other);
+                return canonical.Length != 0 && canonical == Canonical(other, observed.Pointer);
             }
-            string Canonical(SpdxParsedExpression syntax) {
+            string Canonical(SpdxParsedExpression syntax, string pointer, bool sourceSpan = true) {
+                activePointer = pointer;
+                int count = 0;
+                // Reserve the formatter's output, including spaces it inserts between adjacent tokens.
+                foreach(var node in syntax.Root.EnumerateNodes(token)) {
+                    budget.Work.TakeWork(span: sourceSpan ? node.Span : null);
+                    count += node switch {
+                        SpdxGroupExpression => 2,
+                        SpdxAndExpression and => (and.Operands.Count - 1) * " AND ".Length,
+                        SpdxOrExpression or => (or.Operands.Count - 1) * " OR ".Length,
+                        SpdxWithExpression with => " WITH ".Length + with.ExceptionSpan.Length,
+                        _ => node.Span.Length
+                    };
+                }
+                budget.Work.TakeProjectedCharacters(count, sourceSpan ? syntax.Root.Span : null);
                 return SpdxExpressionFormatter.FormatCanonicalCasing(syntax, SpdxLicenseRegistry.Default, token);
             }
             NamedRule? NameRule(ProjectedSource? source) {
@@ -301,28 +511,97 @@ namespace Spdx.Compliance {
             }
             DecisionFact Record(DecisionFact fact) {
                 if(recorded is not null) {
+                    activePointer = fact.Key;
+                    budget.Work.TakeWork();
                     var cause = new CycloneDxLicenseCause(fact.Key, fact.Finding, fact.ProhibitedTerm);
                     if(recorded.Add(cause))
                         causes!.Add(cause);
                 }
                 return fact;
             }
+            void RecordAnalysis(ComplianceEvaluation primaryEvaluation, string primaryPointer, ConclusionEvaluation? comparison) {
+                if(causes is null || budget.ProjectionStop is not null)
+                    return;
+                foreach(var source in sources) {
+                    token.ThrowIfCancellationRequested();
+                    activePointer = source.Pointer;
+                    budget.Work.TakeWork();
+                    if(source.Evaluation is { } fieldEvaluation && (source.Malformed || !fieldEvaluation.IsComplete))
+                        Record(DecisionFact.From(source.Pointer, fieldEvaluation));
+                }
+                if(comparison is not null) {
+                    foreach(var cause in comparison.Causes) {
+                        token.ThrowIfCancellationRequested();
+                        Record(DecisionFact.From(cause.Source.Key, cause.Finding, cause.Source.Expression.SourceText, cause.ProhibitedTerm));
+                    }
+                }
+                else if(related is not null)
+                    Record(related);
+                if(primaryEvaluation.IsComplete || localLimits.Count == 0)
+                    Record(DecisionFact.From(primaryPointer, primaryEvaluation));
+                if(rejection is not null) {
+                    Record(rejection);
+                    rejectionRecorded = true;
+                }
+                if(exhausted is not null && localLimits.Count == 0)
+                    Record(exhausted);
+            }
+            void AddKnownCause(DecisionFact fact) {
+                causes?.Add(new(fact.Key, fact.Finding, fact.ProhibitedTerm));
+            }
             void Publish(ImmutableArray<CycloneDxComponentEvidence>.Builder? details, ConclusionEvaluation? conclusion,
-                CycloneDxLicenseCause effective, string? actionPointer) {
+                ImmutableArray<CycloneDxLicenseSource> retained, DecisionResolution resolution, ComplianceEvaluation evaluation,
+                DecisionFact? correctionFailure) {
                 if(details is null)
                     return;
+                if(correctionFailure is not null)
+                    AddKnownCause(resolution.Effective.Finding.Reason == CorrectionMismatch ? resolution.Effective : correctionFailure);
+                if(budget.WorkStop is not null || budget.ProjectionStop is not null) {
+                    if(rejection is not null && !rejectionRecorded)
+                        AddKnownCause(rejection);
+                    if(presence is not null && !presenceRecorded)
+                        AddKnownCause(presence);
+                }
+                var effective = new CycloneDxLicenseCause(resolution.Effective.Key, evaluation.Finding, resolution.Effective.ProhibitedTerm);
+                var coverage = new CycloneDxEvidenceCoverage(exhausted is null, firstSkipped) { Limits = localLimits.ToImmutable() };
+                details.Add(new(occurrence, interpretation.Mode, interpretation.AllPresence, retained, conclusion,
+                    selectionRetained ? requested : null, effective, causes!.ToImmutable(), evaluation.ActionSourceKey, coverage));
+            }
+            ImmutableArray<CycloneDxLicenseSource> PublishSources(ImmutableArray<CycloneDxComponentEvidence>.Builder? details,
+                ConclusionEvaluation? conclusion) {
+                if(details is null)
+                    return [];
+                if(budget.ProjectionStop is not null)
+                    return RetainPublishedSources(details);
                 var retained = ImmutableArray.CreateBuilder<CycloneDxLicenseSource>(sources.Count);
                 foreach(var source in sources) {
                     token.ThrowIfCancellationRequested();
+                    activePointer = source.Pointer;
                     if(source.Skipped)
                         continue;
-                    var evaluation = source.Evaluation ?? IndependentEvaluation(source, conclusion);
-                    retained.Add(new(source.Pointer, source.Role, source.Form, source.RawValue, source.RawEntry,
-                        source.Acknowledgement, evaluation));
+                    var evaluation = source.Independent;
+                    if(evaluation is null) {
+                        budget.Work.TakeWork();
+                        evaluation = IndependentEvaluation(source, conclusion);
+                    }
+                    source.Independent = evaluation;
+                    retained.Add(PublishSource(source, evaluation));
                 }
-                var coverage = new CycloneDxEvidenceCoverage(exhausted is null, firstSkipped);
-                details.Add(new(occurrence, interpretation.Mode, interpretation.AllPresence, retained.ToImmutable(),
-                    conclusion, requested, effective, causes!.ToImmutable(), actionPointer, coverage));
+                return retained.ToImmutable();
+            }
+            ImmutableArray<CycloneDxLicenseSource> RetainPublishedSources(ImmutableArray<CycloneDxComponentEvidence>.Builder? details) {
+                if(details is null)
+                    return [];
+                var retained = ImmutableArray.CreateBuilder<CycloneDxLicenseSource>();
+                foreach(var source in sources) {
+                    token.ThrowIfCancellationRequested();
+                    if(source.Independent is { } evaluation)
+                        retained.Add(PublishSource(source, evaluation));
+                }
+                return retained.ToImmutable();
+            }
+            static CycloneDxLicenseSource PublishSource(ProjectedSource source, ComplianceEvaluation evaluation) {
+                return new(source.Pointer, source.Role, source.Form, source.RawValue, source.RawEntry, source.Acknowledgement, evaluation);
             }
             ComplianceEvaluation IndependentEvaluation(ProjectedSource source, ConclusionEvaluation? conclusion) {
                 if(conclusion is not null) {

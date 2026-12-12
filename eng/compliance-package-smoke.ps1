@@ -41,7 +41,8 @@ $dependencies = [Security.SecurityElement]::Escape($DependencySource)
 "@ | Set-Content -Encoding utf8 "$workspace/NuGet.Config"
 Copy-Item -LiteralPath "$root/global.json" -Destination $workspace
 $examples = "$root/Spdx.Compliance.Examples"
-Copy-Item -LiteralPath "$examples/Program.cs", "$examples/EvidenceExample.cs", "$examples/EvidenceSetExample.cs", "$examples/ReviewExample.cs" -Destination $workspace
+Copy-Item -LiteralPath "$examples/Program.cs", "$examples/EvidenceExample.cs", "$examples/EvidenceSetExample.cs",
+    "$examples/ReviewExample.cs", "$examples/PersistenceExample.cs" -Destination $workspace
 @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -114,6 +115,15 @@ finally { $archive.Dispose() }
 if ((Get-FileHash -LiteralPath $assembly).Hash -cne $dllHash) { throw 'Consumer DLL differs from the candidate.' }
 Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll') -LogBase "$output/run"
 Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--evidence') -LogBase "$output/evidence-set"
+Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--persistence') -LogBase "$output/persistence"
+$saved = Get-Content -LiteralPath "$output/persistence.stdout.log" -Raw | ConvertFrom-Json
+if ($saved.Saved.selections[0].start -ne 0 -or $saved.Saved.selections[0].operandIndex -ne 0 -or
+    $saved.Open.Actions.CurrentActions[0].Kind -cne 'RecordChoice' -or
+    $saved.Replay.Decision -cne 'Allow' -or $saved.Replay.Relationship -cne 'ExplicitSelection' -or
+    $saved.Stale.Reason -cne 'SelectionMismatch' -or $saved.Limited.IsComplete -ne $false -or
+    $saved.Limited.Causes[0].Limit.Kind -cne 'InputCharacters') {
+    throw 'The packaged selection example lost a choice, its binding or a budget diagnostic.'
+}
 Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--json') -LogBase "$output/evidence"
 $json = Get-Content -LiteralPath "$output/evidence.stdout.log" -Raw | ConvertFrom-Json
 if ($json.Verified.Reason -cne 'ChoiceAllowed' -or $json.Strict.Reason -cne 'ProhibitedPresence' -or

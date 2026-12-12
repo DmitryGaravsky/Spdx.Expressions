@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading;
 
 namespace Spdx.Compliance {
     /// <summary>How the CycloneDX adapter interprets an eligible declaration and conclusion pair.</summary>
@@ -64,7 +66,9 @@ namespace Spdx.Compliance {
     /// <param name="Acknowledgement">Text at the form's acknowledgement location, when supplied as a string.</param>
     /// <param name="Evaluation">Independent field result before a combined conclusion or presence decision.</param>
     public sealed record CycloneDxLicenseSource(string Pointer, CycloneDxLicenseRole Role, CycloneDxLicenseForm Form,
-        JsonElement RawValue, JsonElement RawEntry, string? Acknowledgement, ComplianceEvaluation Evaluation);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement RawValue,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement RawEntry,
+        string? Acknowledgement, ComplianceEvaluation Evaluation);
     /// <summary>A policy fact at its original JSON field, collection or component.</summary>
     /// <param name="Pointer">JSON Pointer of the relevant source or component.</param>
     /// <param name="Finding">Decision and evidence. For an enclosing component cause, use
@@ -75,7 +79,25 @@ namespace Spdx.Compliance {
     /// <param name="IsComplete">Whether traversal and field evaluation finished within their budgets.</param>
     /// <param name="FirstSkippedPointer">First value skipped by a cumulative budget, if any. Native per-field limits
     /// are reported on the individual sources.</param>
-    public sealed record CycloneDxEvidenceCoverage(bool IsComplete, string? FirstSkippedPointer);
+    public sealed record CycloneDxEvidenceCoverage(bool IsComplete, string? FirstSkippedPointer) {
+        /// <summary>Gets the cumulative evidence limits that affected this occurrence.</summary>
+        [JsonIgnore]
+        public ImmutableArray<CycloneDxEvidenceLimit> Limits { get; internal init; } = [];
+    }
+    /// <summary>A cumulative evidence limit with its original component and field coordinates.</summary>
+    public sealed class CycloneDxEvidenceLimit {
+        internal CycloneDxEvidenceLimit(string componentPointer, string pointer, LicenseEvidenceLimitExceeded limit) {
+            ComponentPointer = componentPointer;
+            Pointer = pointer;
+            Limit = limit;
+        }
+        /// <summary>Gets the JSON Pointer of the component where the limit was exceeded.</summary>
+        public string ComponentPointer { get; }
+        /// <summary>Gets the most precise available JSON Pointer for the limit's origin.</summary>
+        public string Pointer { get; }
+        /// <summary>Gets the exceeded limit and its available measurement. Any span refers to the decoded field text.</summary>
+        public LicenseEvidenceLimitExceeded Limit { get; }
+    }
     /// <summary>Evidence, comparison and effective source coordinates for a single component occurrence.</summary>
     /// <param name="Component">The occurrence and its ordinal JSON Pointer.</param>
     /// <param name="ConclusionMode">The effective evidence interpretation.</param>
@@ -92,21 +114,120 @@ namespace Spdx.Compliance {
     public sealed record CycloneDxComponentEvidence(ComponentOccurrence Component, CycloneDxConclusionMode ConclusionMode,
         bool CheckAllEvidencePresence, ImmutableArray<CycloneDxLicenseSource> Sources, ConclusionEvaluation? Conclusion,
         ConclusionSelection? RequestedSelection, CycloneDxLicenseCause EffectiveCause, ImmutableArray<CycloneDxLicenseCause> Causes,
-        string? ActionSourcePointer, CycloneDxEvidenceCoverage Coverage);
+        string? ActionSourcePointer, CycloneDxEvidenceCoverage Coverage) {
+        internal CycloneDxEvidenceBinding? Binding { get; init; }
+        /// <summary>Gets the occurrence and its ordinal JSON Pointer.</summary>
+        public ComponentOccurrence Component {
+            get;
+            init {
+                if(!ReferenceEquals(field, value))
+                    Binding = null;
+                field = value;
+            }
+        } = Component;
+        /// <summary>Gets the effective evidence interpretation.</summary>
+        public CycloneDxConclusionMode ConclusionMode {
+            get;
+            init {
+                if(field != value)
+                    Binding = null;
+                field = value;
+            }
+        } = ConclusionMode;
+        /// <summary>Gets whether whole-evidence presence was requested.</summary>
+        public bool CheckAllEvidencePresence {
+            get;
+            init {
+                if(field != value)
+                    Binding = null;
+                field = value;
+            }
+        } = CheckAllEvidencePresence;
+        /// <summary>Gets retained license fields and shapes in projection order.</summary>
+        public ImmutableArray<CycloneDxLicenseSource> Sources {
+            get;
+            init {
+                if(field != value)
+                    Binding = null;
+                field = value;
+            }
+        } = Sources;
+        /// <summary>Gets the independent policy evidence and comparison of the eligible pair.</summary>
+        public ConclusionEvaluation? Conclusion {
+            get;
+            init {
+                if(!ReferenceEquals(field, value))
+                    Binding = null;
+                field = value;
+            }
+        } = Conclusion;
+        /// <summary>Gets the caller's explicit source-bound replay request, if any.</summary>
+        public ConclusionSelection? RequestedSelection {
+            get;
+            init {
+                if(!ReferenceEquals(field, value))
+                    Binding = null;
+                field = value;
+            }
+        } = RequestedSelection;
+        /// <summary>Gets the decisive finding and its original source coordinates.</summary>
+        public CycloneDxLicenseCause EffectiveCause {
+            get;
+            init {
+                if(!ReferenceEquals(field, value))
+                    Binding = null;
+                field = value;
+            }
+        } = EffectiveCause;
+        /// <summary>Gets independent contributing facts in discovery order.</summary>
+        public ImmutableArray<CycloneDxLicenseCause> Causes {
+            get;
+            init {
+                if(field != value)
+                    Binding = null;
+                field = value;
+            }
+        } = Causes;
+        /// <summary>Gets the source coordinates for eligible actions.</summary>
+        public string? ActionSourcePointer {
+            get;
+            init {
+                if(field != value)
+                    Binding = null;
+                field = value;
+            }
+        } = ActionSourcePointer;
+        /// <summary>Gets the coverage of the occurrence's evidence scan.</summary>
+        public CycloneDxEvidenceCoverage Coverage {
+            get;
+            init {
+                if(!ReferenceEquals(field, value))
+                    Binding = null;
+                field = value;
+            }
+        } = Coverage;
+    }
     /// <summary>The ordinary report with additional evidence indexed in the same occurrence order.</summary>
+    /// <remarks>The default <c>System.Text.Json</c> converter supports serialization. Deserialization of an otherwise
+    /// valid JSON object throws <see cref="NotSupportedException"/>.
+    /// Analyze the original document again to obtain a detailed report.</remarks>
     /// <param name="Report">Component evaluations, correction outcomes and document issues.</param>
     /// <param name="Evidence">Detailed evidence aligned by index with the report's findings.</param>
-    public sealed record CycloneDxDetailedReport(CycloneDxReport Report, ImmutableArray<CycloneDxComponentEvidence> Evidence) {
-        /// <summary>Gets whether document evaluation and all detailed evidence scans finished.</summary>
+    public sealed record CycloneDxDetailedReport(CycloneDxReport Report, ImmutableArray<CycloneDxComponentEvidence> Evidence) : IJsonOnDeserialized {
+        void IJsonOnDeserialized.OnDeserialized() {
+            ResultJson.RejectDeserialization();
+        }
+        /// <summary>Gets whether the report and evidence match and all evaluation and evidence scans finished.</summary>
         public bool IsComplete {
             get {
-                if(!Report.IsComplete)
-                    return false;
-                foreach(var occurrence in Evidence)
-                    if(!occurrence.Coverage.IsComplete)
-                        return false;
-                return true;
+                return CycloneDxReportIntegrity.CheckDetailed(this, default, out bool complete) && complete;
             }
+        }
+        /// <summary>Checks whether the report and evidence retain their original analysis, occurrence order and source coordinates.</summary>
+        /// <remarks>A correctly linked report can be incomplete. This check uses the supplied results without re-evaluating the policy.</remarks>
+        /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+        public bool HasMatchingEvidence(CancellationToken cancellationToken = default) {
+            return CycloneDxReportIntegrity.CheckDetailed(this, cancellationToken, out _);
         }
     }
     readonly record struct CycloneDxInterpretation(CycloneDxConclusionMode Mode, bool AllPresence) {
@@ -115,22 +236,6 @@ namespace Spdx.Compliance {
             if(mode is not (CycloneDxConclusionMode.Legacy or CycloneDxConclusionMode.Audit or CycloneDxConclusionMode.AcceptUniqueSelection))
                 throw new ArgumentOutOfRangeException(nameof(options), "Unknown CycloneDX conclusion mode.");
             return new(mode, options?.CheckAllEvidencePresence ?? AllPresence);
-        }
-    }
-    sealed class CycloneDxEvidenceBudget(ComplianceLimits limits) {
-        int entries = limits.MaxLicenseEvidenceEntries;
-        int characters = limits.MaxLicenseEvidenceCharacters;
-        internal bool TakeEntry() {
-            if(entries == 0)
-                return false;
-            entries--;
-            return true;
-        }
-        internal bool TakeText(int length) {
-            if(length > characters)
-                return false;
-            characters -= length;
-            return true;
         }
     }
 }

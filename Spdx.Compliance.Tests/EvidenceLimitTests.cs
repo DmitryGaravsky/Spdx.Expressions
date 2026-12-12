@@ -371,15 +371,16 @@ namespace Spdx.Compliance.Tests {
             Assert.That(result.Causes.All(cause => cause.Limit is null), Is.True);
         }
         [Test]
-        public void LegacyCycloneDxDoesNotConsumeNewEvidenceBudgets() {
+        public void DetailedLegacyCycloneDxReportsTheWorkThatStopsProcessingFirst() {
             var policy = Fixtures.Policy(SimplePolicy);
             using(var stream = Fixtures.Json("""
                 {"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"licenses":[{"expression":"MIT"}]}]}
                 """)) {
                 var limits = new ComplianceLimits { MaxLicenseEvidenceWork = 1, MaxLicenseEvidenceProjectedCharacters = 1 };
                 var result = CycloneDxComplianceAnalyzer.AnalyzeDetailed(stream, policy, limits: limits);
-                Assert.That(result.IsComplete, Is.True);
-                Assert.That(result.Report.Findings.Single().Evaluation.Finding.Reason, Is.EqualTo(ListedAllow));
+                Assert.That(result.IsComplete, Is.False);
+                Assert.That(result.Report.Findings.Single().Evaluation.Finding.Reason, Is.EqualTo(LimitExceeded));
+                Assert.That(result.Report.EvidenceLimits.Single().Limit.Kind, Is.EqualTo(LicenseEvidenceLimitKind.EvaluationWork));
             }
         }
         static LicenseEvidence Primary(string text = "MIT", string key = "p") {

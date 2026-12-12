@@ -21,7 +21,7 @@ namespace Spdx.Compliance {
             CheckSources(declaration, conclusion);
             ArgumentNullException.ThrowIfNull(registry);
             cancellationToken.ThrowIfCancellationRequested();
-            var binding = BindSelection(selection, declaration.Key, declaration.Expression.SourceText, declaration.Expression, false,
+            var binding = SelectionBinding.Bind(selection, declaration.Key, declaration.Expression.SourceText, declaration.Expression, false,
                 cancellationToken);
             var comparer = new ConclusionComparer(declaration, conclusion, registry, cancellationToken);
             return comparer.Compare(selection, binding.Rejected, binding.Entries, true);
@@ -46,11 +46,6 @@ namespace Spdx.Compliance {
                 throw new ArgumentOutOfRangeException(nameof(trustMode));
             cancellationToken.ThrowIfCancellationRequested();
             context ??= new();
-            return EvaluateConclusionCore(declaration, conclusion, policy, context, trustMode, selection, cancellationToken);
-        }
-        internal static ConclusionEvaluation EvaluateConclusionCore(ComplianceExpressionSource declaration, ComplianceExpressionSource conclusion,
-            CompliancePolicy policy, ComplianceContext context, ConclusionTrustMode trustMode, ConclusionSelection? selection,
-            CancellationToken cancellationToken) {
             var evaluation = new ConclusionPolicyEvaluation(declaration, conclusion, policy, context, trustMode, cancellationToken);
             return evaluation.Run(selection);
         }
@@ -60,28 +55,6 @@ namespace Spdx.Compliance {
             if(declaration.Key == conclusion.Key)
                 throw new ArgumentException("The declaration and conclusion must have distinct source keys.", nameof(conclusion));
         }
-        internal static SelectionBinding BindSelection(ConclusionSelection? selection, string? expectedKey, string? sourceText,
-            SpdxParsedExpression? expression, bool unavailable, CancellationToken token, EvidenceBudget? budget = null) {
-            if(selection is null)
-                return default;
-            if(expectedKey is not null && selection.SourceKey != expectedKey ||
-                sourceText is not null && selection.Selections.SourceText != sourceText)
-                return new(null, SelectionBindingStatus.Rejected);
-            if(expression is null)
-                return new(null, unavailable ? SelectionBindingStatus.Unavailable : SelectionBindingStatus.Rejected);
-            try {
-                var entries = selection.Selections.Bind(expression, token, budget);
-                return entries is null ? new(null, SelectionBindingStatus.Rejected) : new(entries, SelectionBindingStatus.Bound);
-            }
-            catch(EvidenceLimitException error) {
-                error.SourceKey = expectedKey;
-                throw;
-            }
-        }
-    }
-    enum SelectionBindingStatus { None, Bound, Unavailable, Rejected }
-    readonly record struct SelectionBinding(Dictionary<(int Start, int Length), int>? Entries, SelectionBindingStatus Status) {
-        internal bool Rejected => Status == SelectionBindingStatus.Rejected;
     }
     sealed class ConclusionPolicyEvaluation(ComplianceExpressionSource declaration, ComplianceExpressionSource conclusion,
         CompliancePolicy policy, ComplianceContext context, ConclusionTrustMode trustMode, CancellationToken token, EvidenceBudget? budget = null) {
@@ -96,8 +69,9 @@ namespace Spdx.Compliance {
             bool declaredAdmitted = declaredLimit is null;
             bool complete = declaredAdmitted && concludedLimit is null;
             var selection = GetSelection(requested, declaredAdmitted, out bool rejected);
-            var binding = preparedBinding ?? ComplianceEngine.BindSelection(selection, declaration.Key, declaration.Expression.SourceText,
-                declaredAdmitted ? declaration.Expression : null, !declaredAdmitted, token, budget);
+            var binding = rejected ? new(null, SelectionBindingStatus.Rejected) : preparedBinding ??
+                SelectionBinding.Bind(selection, declaration.Key, declaration.Expression.SourceText,
+                    declaredAdmitted ? declaration.Expression : null, !declaredAdmitted, token, budget);
             rejected |= binding.Rejected;
             var bound = rejected ? null : binding.Entries;
             var comparer = new ConclusionComparer(declaration, conclusion, SpdxLicenseRegistry.Default, token, budget);
@@ -142,7 +116,7 @@ namespace Spdx.Compliance {
                 // Structural proof remains available even when both routes have the same missing-profile result.
                 replay = declaredEvaluation;
                 if(profile is not null) {
-                    var inference = ComplianceEngine.BindSelection(inferred, declaration.Key, declaration.Expression.SourceText,
+                    var inference = SelectionBinding.Bind(inferred, declaration.Key, declaration.Expression.SourceText,
                         declaration.Expression, false, token, budget);
                     var entries = inference.Entries;
                     var inferredEvaluation = EvaluateSource(declaration, declaredContext, null, profile, entries);

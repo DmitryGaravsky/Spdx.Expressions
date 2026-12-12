@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.Immutable;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -10,35 +9,12 @@ using static Spdx.Compliance.ComplianceReason;
 
 namespace Spdx.Compliance {
     static partial class ComponentLicenses {
-        internal static ComponentCompliance Evaluate(JsonElement component, ComponentOccurrence occurrence, CompliancePolicy policy,
-            ComplianceContext context, CancellationToken token) {
-            var declaration = component.Get("licenses");
-            var observations = component.Get("evidence").Get("licenses");
-            var term = ReadDeclaration(declaration);
-            var correction = ReadCorrection(component, policy, token, out var claim);
-            var result = EvaluateTerm(term, occurrence, policy, context, token);
-            string pointer = occurrence.Pointer + "/licenses";
-            if(term.Text is not null)
-                pointer += "/0" + SlotSuffix(term.Kind);
-            DecisionFact? conflict = null;
-            bool complete = result.IsComplete;
-            if(term.Text is not null && result.IsComplete && result.Finding.Reason != ProfileUnconfigured) {
-                var conflicts = Conflicts(term, observations, policy, token, out complete);
-                if(!conflicts.IsEmpty)
-                    conflict = new(pointer, new(Review, SourceConflict) { ConflictingObservations = conflicts });
-            }
-            var primary = DecisionFact.From(pointer, result);
-            var resolution = DecisionResolution.ResolveLegacy(primary, conflict, complete, CorrectionFailure(occurrence, correction),
-                PendingCorrection(primary, term, occurrence, policy, correction, claim),
-                preserveLegacyActions: policy.Identity.SchemaVersion == 1);
-            result = resolution.Project(result);
-            return new(occurrence, Clone(declaration), Clone(observations), result, correction);
-        }
         static CorrectionFinding? ReadCorrection(JsonElement component, CompliancePolicy policy, CancellationToken token,
-            out CorrectionClaim claim, CycloneDxOccurrenceOptions? options = null) {
+            out CorrectionClaim claim, CycloneDxOccurrenceOptions? options, EvidenceBudget budget, string? licenseText) {
+            budget.TakeWork();
             string? kind = options?.CorrectionArtifactKind;
             var markers = kind is null ? policy.Markers : policy.MarkersByKind.GetValueOrDefault(kind) ?? policy.Markers;
-            claim = markers is null ? default : CorrectionClaim.Read(component, markers, token);
+            claim = markers is null ? default : CorrectionClaim.Read(component, markers, token, budget);
             if(kind is not null) {
                 if(markers is null)
                     return new(null, null, CorrectionStatus.UnsupportedArtifactKind, policy.Identity.CatalogSha256) {
@@ -47,16 +23,16 @@ namespace Spdx.Compliance {
                     };
                 if(!claim.IsMarked)
                     return null;
-                var license = ReadCorrectionLicense(component.Get("licenses"));
+                var license = ReadCorrectionLicense(component.Get("licenses"), licenseText);
                 var assertion = new CorrectionAssertion(kind, claim.Id, claim.Source, license);
-                return policy.VerifyCorrection(assertion, options?.CorrectionSubject, token);
+                return policy.VerifyCorrection(assertion, options?.CorrectionSubject, token, budget);
             }
             if(!claim.IsMarked)
                 return null;
-            return policy.Catalog is { } catalog ? catalog.Check(component, claim, token)
+            return policy.Catalog is { } catalog ? catalog.Check(component, claim, token, budget, licenseText)
                 : new(claim.Id, claim.Source, CorrectionStatus.Unverified, null);
         }
-        static CorrectionLicense? ReadCorrectionLicense(JsonElement entries) {
+        static CorrectionLicense? ReadCorrectionLicense(JsonElement entries, string? text) {
             if(entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() != 1 ||
                 entries[0].Get("expression").ValueKind != JsonValueKind.Undefined)
                 return null;
@@ -67,7 +43,8 @@ namespace Spdx.Compliance {
                 !(id.ValueKind == JsonValueKind.String && name.ValueKind == JsonValueKind.Undefined ||
                   name.ValueKind == JsonValueKind.String && id.ValueKind == JsonValueKind.Undefined))
                 return null;
-            return new(license.Text("id"), license.Text("name"), license.Text("url"));
+            return new(id.ValueKind == JsonValueKind.String ? text : null, name.ValueKind == JsonValueKind.String ? text : null,
+                license.Text("url"));
         }
         static DecisionFact? PendingCorrection(DecisionFact primary, Term term, ComponentOccurrence occurrence,
             CompliancePolicy policy, CorrectionFinding? correction, CorrectionClaim claim) {
@@ -102,12 +79,9 @@ namespace Spdx.Compliance {
                 return new(WrongField, Invalid);
             return declaration.GetArrayLength() switch {
                 0 => new(NoLicenseEntries, Unknown),
-                1 => ReadTerm(declaration[0]),
+                1 => new(WrongField, Invalid),
                 _ => new(MultipleEntries, Review)
             };
-        }
-        static Term ReadTerm(JsonElement entry) {
-            return TryReadTermSlot(entry, out var value, out var kind) ? new(value.GetString()!, kind) : new(WrongField, Invalid);
         }
         static bool TryReadTermSlot(JsonElement entry, out JsonElement value, out TermKind kind) {
             value = default;
@@ -138,12 +112,10 @@ namespace Spdx.Compliance {
             return false;
         }
         static ComplianceEvaluation EvaluateTerm(Term term, ComponentOccurrence occurrence, CompliancePolicy policy,
-            ComplianceContext context, CancellationToken token, SpdxLicenseFieldResult? field = null, bool legacyPresence = true) {
+            ComplianceContext context, CancellationToken token, SpdxLicenseFieldResult? field, bool legacyPresence, EvidenceBudget budget) {
             bool configured = ComplianceEngine.TryProfile(policy, context, out var prohibited);
             if(!configured && legacyPresence && (prohibited.IsEmpty || term.Problem is not null))
                 return ComplianceEngine.Result(policy, context, term.Text, ComplianceEngine.UnconfiguredProfile(context));
-            if(!legacyPresence)
-                prohibited = PolicyPresence.Empty;
             ComplianceEvaluation evaluation;
             if(term.Problem is { } reason) {
                 var problem = new ComplianceFinding(term.Decision, reason);
@@ -153,23 +125,21 @@ namespace Spdx.Compliance {
             }
             else if(term.Kind != TermKind.Name) {
                 field ??= SpdxLicenseFieldReader.Read(term.Text, policy.ParseOptions, token);
-                evaluation = ComplianceEngine.EvaluateReadField(field, policy, context, prohibited, term.Kind == TermKind.Id, token);
+                evaluation = ComplianceEngine.EvaluateReadField(field, policy, context, PolicyPresence.Empty, term.Kind == TermKind.Id, token, budget);
             }
             else
-                evaluation = EvaluateNameTerm(term.Text!, occurrence, policy, context, configured, prohibited, token, legacyPresence);
+                evaluation = EvaluateNameTerm(term.Text!, occurrence, policy, context, configured, token, legacyPresence, budget);
             if(!legacyPresence && !configured && evaluation.Finding.Decision != Invalid && evaluation.IsComplete)
                 return ComplianceEngine.Result(policy, context, term.Text, ComplianceEngine.UnconfiguredProfile(context));
             return evaluation;
         }
         static ComplianceEvaluation EvaluateNameTerm(string name, ComponentOccurrence occurrence, CompliancePolicy policy,
-            ComplianceContext context, bool configured, PolicyPresence prohibited, CancellationToken token, bool legacyPresence) {
+            ComplianceContext context, bool configured, CancellationToken token, bool legacyPresence, EvidenceBudget budget) {
             if(name.Length > policy.ParseOptions.MaxInputLength) {
                 var limit = new ComplianceFinding(Unknown, LimitExceeded);
-                if(legacyPresence && context.OrSelections is not null)
-                    limit = ComplianceEngine.RejectSelection(limit, context.SelectedBranch);
-                return ComplianceEngine.Result(policy, context, name, limit, complete: false);
+                return ComplianceEngine.ProjectFieldFailure(name, policy, context, limit, token, complete: false);
             }
-            var finding = EvaluateName(name, occurrence, policy, context, prohibited, token);
+            var finding = EvaluateName(name, occurrence, policy, context, token, budget);
             if(legacyPresence && !configured && finding.Reason != ProhibitedPresence)
                 return ComplianceEngine.Result(policy, context, name, ComplianceEngine.UnconfiguredProfile(context));
             if(context.OrSelections is not null && finding.Reason == ProhibitedPresence) {
@@ -181,7 +151,8 @@ namespace Spdx.Compliance {
             return ComplianceEngine.Result(policy, context, name, finding);
         }
         static ComplianceFinding EvaluateName(string name, ComponentOccurrence occurrence, CompliancePolicy policy,
-            ComplianceContext context, PolicyPresence prohibited, CancellationToken token) {
+            ComplianceContext context, CancellationToken token, EvidenceBudget budget) {
+            budget.TakeWork();
             if(string.IsNullOrWhiteSpace(name))
                 return new(Invalid, FieldEmpty);
             if(IsFileReference(name))
@@ -191,11 +162,9 @@ namespace Spdx.Compliance {
             if(rule.License is { } license) {
                 var term = new PolicyTerm(license);
                 var rewrite = policy.Rules.Terms.Rewrite(term);
-                foreach(var (finding, _, _) in prohibited.Find(rewrite, token))
-                    return finding with { AliasTarget = license };
                 var profile = policy.Rules.GetProfile(context.Profile);
                 return profile is null ? ComplianceEngine.UnconfiguredProfile(context) :
-                    ComplianceEngine.EvaluateTerm(profile, context, rewrite, token) with { AliasTarget = license };
+                    ComplianceEngine.EvaluateTerm(profile, context, rewrite, token, budget) with { AliasTarget = license };
             }
             if(rule.Owner is not { } expected)
                 return new(Review, OwnershipUnconfirmed);
@@ -204,45 +173,6 @@ namespace Spdx.Compliance {
             return new(owner == expected ? Allow : Review, owner == expected ? OwnershipConfirmed : OwnershipUnconfirmed) {
                 Ownership = new(occurrence.Purl, name, expected, owner)
             };
-        }
-        static ImmutableArray<string> Conflicts(Term term, JsonElement observations, CompliancePolicy policy,
-            CancellationToken token, out bool complete) {
-            complete = true;
-            if(observations.ValueKind != JsonValueKind.Array)
-                return [];
-            var conflicts = ImmutableArray.CreateBuilder<string>();
-            string? canonical = null;
-            bool originalCompared = false;
-            policy.Rules.Names.TryGetValue(term.Text!, out var originalRule);
-            string? expression = term.Kind != TermKind.Name ? term.Text : originalRule?.License;
-            foreach(var entry in observations.EnumerateArray()) {
-                token.ThrowIfCancellationRequested();
-                var other = ReadTerm(entry);
-                if(other.Text is not { } text || (other.Kind == TermKind.Name && IsFileReference(text)))
-                    continue;
-                if(text == term.Text && (other.Kind == term.Kind || (other.Kind != TermKind.Name && term.Kind != TermKind.Name)))
-                    continue;
-                if(other.Kind == TermKind.Name && term.Kind == TermKind.Name && originalRule is not null &&
-                    policy.Rules.Names.TryGetValue(text, out var observedRule) && ReferenceEquals(originalRule, observedRule))
-                    continue;
-                if(other.Kind != TermKind.Name && expression is not null) {
-                    var read = SpdxLicenseFieldReader.Read(text, policy.ParseOptions, token);
-                    complete &= read.Kind != SpdxLicenseFieldKind.LimitExceeded;
-                    if(!originalCompared) {
-                        var original = SpdxLicenseFieldReader.Read(expression, policy.ParseOptions, token).Expression;
-                        if(original is not null)
-                            canonical = SpdxExpressionFormatter.FormatCanonicalCasing(original, SpdxLicenseRegistry.Default, token);
-                        originalCompared = true;
-                    }
-                    if(canonical is not null && read.Expression is { } observed &&
-                        canonical == SpdxExpressionFormatter.FormatCanonicalCasing(observed, SpdxLicenseRegistry.Default, token))
-                        continue;
-                }
-                // Keep observations in the raw JSON even when one occurrence already proves a conflict.
-                if(conflicts.Count == 0)
-                    conflicts.Add(text);
-            }
-            return conflicts.ToImmutable();
         }
         static bool IsFileReference(string name) {
             if(name.StartsWith("SEE LICENSE IN ", StringComparison.OrdinalIgnoreCase))

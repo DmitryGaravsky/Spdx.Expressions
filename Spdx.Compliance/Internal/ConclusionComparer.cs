@@ -44,7 +44,7 @@ namespace Spdx.Compliance {
             if(first is null)
                 return Result(scopeUnverified ? ConclusionRelationship.ReferenceScopeUnverified : ConclusionRelationship.Incompatible);
             var inferred = new ConclusionSelection(declaration.Key, new(declaration.Expression.SourceText, first, token));
-            var inference = ComplianceEngine.BindSelection(inferred, declaration.Key, declaration.Expression.SourceText,
+            var inference = SelectionBinding.Bind(inferred, declaration.Key, declaration.Expression.SourceText,
                 declaration.Expression, false, token, budget);
             var application = CreateApplication(inference.Entries);
             return Result(ConclusionRelationship.UniqueSelection, application, inferred);

@@ -18,32 +18,32 @@ namespace Spdx.Compliance {
         }
         /// <summary>Aggregates a CycloneDX report with optional filtering by structural role, JSON Pointer or other occurrence fields.
         /// Document issues and incomplete work apply even to a filtered subset.</summary>
+        /// <exception cref="ArgumentException">The report structure, policy or coverage is inconsistent.</exception>
         public static CycloneDxAggregate AggregateCycloneDx(CycloneDxReport report,
             Func<ComponentOccurrence, bool>? include = null, CancellationToken cancellationToken = default) {
             ArgumentNullException.ThrowIfNull(report);
+            CycloneDxReportIntegrity.ValidateReport(report, cancellationToken);
             return AggregateCycloneDxCore(report, null, include, cancellationToken);
         }
         /// <summary>Aggregates a detailed CycloneDX report, retaining its original per-occurrence evidence and action coordinates.</summary>
+        /// <exception cref="ArgumentException">The report or its evidence does not match the original detailed analysis.</exception>
         public static CycloneDxAggregate AggregateDetailedCycloneDx(CycloneDxDetailedReport report,
             Func<ComponentOccurrence, bool>? include = null, CancellationToken cancellationToken = default) {
             ArgumentNullException.ThrowIfNull(report);
-            if(report.Evidence.Length != report.Report.Findings.Length)
-                throw new ArgumentException("Detailed evidence must be aligned with the report's findings.", nameof(report));
+            CycloneDxReportIntegrity.ValidateDetailedReport(report, cancellationToken);
             return AggregateCycloneDxCore(report.Report, report.Evidence, include, cancellationToken);
         }
         static CycloneDxAggregate AggregateCycloneDxCore(CycloneDxReport report, ImmutableArray<CycloneDxComponentEvidence>? evidence,
             Func<ComponentOccurrence, bool>? include, CancellationToken token) {
             var summary = AggregateCore(ReadOccurrences(report, evidence), include is null ? null : item => include(item.Component!),
                 report.Issues.IsEmpty, report.IsComplete, token);
-            return new(report.Policy, summary, report.Issues);
+            return new(report.Policy, summary, report.Issues) { EvidenceLimits = report.EvidenceLimits };
         }
         static IEnumerable<ComplianceEvaluationOccurrence> ReadOccurrences(CycloneDxReport report,
             ImmutableArray<CycloneDxComponentEvidence>? evidence) {
             for(int index = 0; index < report.Findings.Length; index++) {
                 var finding = report.Findings[index];
                 var detail = evidence?[index];
-                if(detail is not null && detail.Component != finding.Component)
-                    throw new ArgumentException("Detailed evidence must be aligned with the report's findings.", nameof(evidence));
                 var evaluation = finding.Evaluation;
                 // Legacy schema 1 reports retain their original per-field advice. Aggregation sees the occurrence's correction too.
                 if(finding.Correction is { Failed: true } && !evaluation.AreActionsSuppressed)

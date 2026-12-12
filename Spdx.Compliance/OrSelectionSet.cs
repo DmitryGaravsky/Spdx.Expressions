@@ -52,11 +52,11 @@ namespace Spdx.Compliance {
             var entries = Bind(expression, cancellationToken);
             return entries is null ? null : OrSelectionApplication.Create(expression, entries, cancellationToken);
         }
-        internal Dictionary<(int Start, int Length), int>? Bind(SpdxParsedExpression expression, CancellationToken token,
-            EvidenceBudget? budget = null) {
-            token.ThrowIfCancellationRequested();
-            if(!string.Equals(SourceText, expression.SourceText, StringComparison.Ordinal))
-                return null;
+        internal Dictionary<(int Start, int Length), int>? Bind(SpdxParsedExpression expression, CancellationToken token) {
+            return SelectionBinding.Bind(this, expression.SourceText, expression, unavailable: false, token).Entries;
+        }
+        internal Dictionary<(int Start, int Length), int>? BindEntries(SpdxParsedExpression expression, CancellationToken token,
+            EvidenceBudget? budget) {
             token.ThrowIfCancellationRequested();
             budget?.TakeWork(Selections.Length);
             var entries = new Dictionary<(int, int), int>(Selections.Length);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using System.Threading;
@@ -22,6 +23,9 @@ namespace Spdx.Compliance {
             };
             string? firstSkipped;
             DecisionFact? exhausted;
+            string activePointer = occurrence.Pointer;
+            CycloneDxEvidenceLimit? textLimit;
+            readonly ImmutableArray<CycloneDxEvidenceLimit>.Builder localLimits = ImmutableArray.CreateBuilder<CycloneDxEvidenceLimit>();
             (int Start, int End)? unvisitedObservationEntries;
             void Collect(JsonElement collection, string pointer, CycloneDxLicenseRole role) {
                 int length = collection.ValueKind == JsonValueKind.Array ? collection.GetArrayLength() : 0;
@@ -34,14 +38,16 @@ namespace Spdx.Compliance {
                 foreach(var entry in collection.EnumerateArray()) {
                     token.ThrowIfCancellationRequested();
                     string entryPointer = pointer + "/" + index.ToString(CultureInfo.InvariantCulture);
-                    if(!budget.TakeEntry()) {
-                        Skip(entryPointer);
+                    if(budget.TakeEntry(occurrence.Pointer, entryPointer) is { } limit) {
+                        Skip(entryPointer, limit);
                         if(length == 1)
                             CollectUnavailable(entry, entryPointer, role);
                         else if(role == CycloneDxLicenseRole.Observation)
                             unvisitedObservationEntries = (index, length);
                         return;
                     }
+                    activePointer = entryPointer;
+                    budget.Work.TakeWork();
                     CollectEntry(entry, entryPointer, role);
                     index++;
                 }
@@ -84,6 +90,9 @@ namespace Spdx.Compliance {
             }
             void CollectSlot(JsonElement value, JsonElement entry, string pointer, CycloneDxLicenseRole role,
                 CycloneDxLicenseForm form, bool validShape, JsonElement acknowledgementOwner, JsonElement otherOwner) {
+                activePointer = pointer;
+                // Reserve the field inspection and the source result, including retention after a later stop.
+                budget.Work.TakeWork(2);
                 string? acknowledgement = acknowledgementOwner.Text("acknowledgement");
                 if(value.ValueKind != JsonValueKind.String) {
                     AddSource(pointer, role, form, value, entry, new(WrongField, Invalid), acknowledgement);
@@ -94,10 +103,14 @@ namespace Spdx.Compliance {
                     CycloneDxLicenseForm.Id => TermKind.Id,
                     _ => TermKind.Name
                 };
-                string text = value.GetString()!;
                 bool eligiblePlacement = otherOwner.Get("acknowledgement").ValueKind == JsonValueKind.Undefined;
-                if(!budget.TakeText(text.Length)) {
-                    Skip(pointer);
+                // With no remaining text budget, one UTF-16 unit is enough to prove a nonempty field exceeds it.
+                bool nonemptyWithoutCapacity = budget.Work.AllInputCharactersUsed && !value.ValueEquals("");
+                string text = nonemptyWithoutCapacity ? "" : value.GetString()!;
+                int characters = nonemptyWithoutCapacity ? 1 : text.Length;
+                if(budget.TakeText(characters, occurrence.Pointer, pointer, textLimit) is { } limit) {
+                    textLimit = limit;
+                    Skip(pointer, limit);
                     AddUnavailable(value, entry, pointer, role, form, kind, validShape, acknowledgement, eligiblePlacement);
                     return;
                 }
@@ -105,7 +118,10 @@ namespace Spdx.Compliance {
                 var term = new Term(text, kind);
                 ComplianceEvaluation? evaluated = null;
                 var syntax = field?.Expression;
-                if(!validShape || ComplianceEngine.AdmittedFieldExpression(field, kind == TermKind.Id) is null) {
+                bool nameNeedsFieldFinding = kind == TermKind.Name &&
+                    (text.Length > policy.ParseOptions.MaxInputLength || string.IsNullOrWhiteSpace(text));
+                if(!validShape || nameNeedsFieldFinding || kind != TermKind.Name &&
+                    ComplianceEngine.AdmittedFieldExpression(field, kind == TermKind.Id) is null) {
                     if(!validShape && syntax is not null) {
                         // The complete parse remains available for presence even when the entry itself is ambiguous.
                         evaluated = ComplianceEngine.Result(policy, unselected, text, new(Invalid, WrongField));
@@ -122,34 +138,55 @@ namespace Spdx.Compliance {
             void AddUnavailable(JsonElement value, JsonElement entry, string pointer, CycloneDxLicenseRole role,
                 CycloneDxLicenseForm form, TermKind kind, bool validShape, string? acknowledgement, bool eligiblePlacement) {
                 var term = new Term(null, kind, null, Unknown);
-                sources.Add(new(pointer, role, form, value, entry, acknowledgement, term, null, validShape, eligiblePlacement, null,
+                Add(new(pointer, role, form, value, entry, acknowledgement, term, null, validShape, eligiblePlacement, null,
                     Skipped: true));
             }
             void AddSource(string pointer, CycloneDxLicenseRole role, CycloneDxLicenseForm form,
                 JsonElement value, JsonElement entry, Term term, string? acknowledgement = null) {
+                activePointer = pointer;
+                budget.Work.TakeWork();
                 var evaluation = EvaluateSource(term, null, unselected);
                 Add(new(pointer, role, form, value, entry, acknowledgement, term, null, false, false, evaluation));
             }
             void Add(ProjectedSource source) {
                 sources.Add(source);
+                if(source.Role == CycloneDxLicenseRole.Primary) {
+                    if(singlePrimary && source.ValidShape)
+                        primary = source;
+                }
+                else if(IsSubstantive(source)) {
+                    substantive++;
+                    observed = source;
+                }
                 if(source.Evaluation is { IsComplete: false } evaluation) {
                     var finding = evaluation.Finding;
                     if(finding.Reason == WrongField && !finding.Children.IsEmpty)
                         finding = finding.Children[0];
                     exhausted ??= DecisionFact.From(source.Pointer, finding, evaluation.SourceText);
+                    if(source.Form == CycloneDxLicenseForm.Name)
+                        firstSkipped ??= source.Pointer;
                 }
             }
-            void Skip(string pointer) {
+            void Skip(string pointer, CycloneDxEvidenceLimit limit) {
                 firstSkipped ??= pointer;
                 exhausted ??= new(pointer, new(Unknown, LimitExceeded));
+                if(!localLimits.Contains(limit)) {
+                    localLimits.Add(limit);
+                    causes?.Add(new(pointer, new(Unknown, LimitExceeded) { Span = limit.Pointer == pointer ? limit.Limit.Span : null }));
+                }
+            }
+            void Stop(EvidenceLimitException error) {
+                string pointer = error.SourceKey ?? activePointer;
+                Skip(pointer, budget.Stop(occurrence.Pointer, pointer, error.Limit));
             }
             ComplianceEvaluation EvaluateSource(Term term, SpdxLicenseFieldResult? field, ComplianceContext sourceContext) {
-                return EvaluateTerm(term, occurrence, policy, sourceContext, token, field, legacyPresence: false);
+                return EvaluateTerm(term, occurrence, policy, sourceContext, token, field, legacyPresence: false, budget.Work);
             }
             sealed record ProjectedSource(string Pointer, CycloneDxLicenseRole Role, CycloneDxLicenseForm Form,
                 JsonElement RawValue, JsonElement RawEntry, string? Acknowledgement, Term Term, SpdxLicenseFieldResult? Field,
                 bool ValidShape, bool EligibleAcknowledgementPlacement, ComplianceEvaluation? Evaluation, bool Skipped = false) {
                 internal bool Malformed => Evaluation?.Finding.Decision == Invalid;
+                internal ComplianceEvaluation? Independent { get; set; } = Evaluation;
                 internal bool Unavailable => Skipped || Evaluation?.IsComplete == false;
                 internal bool IsExpressionSlot => Form is CycloneDxLicenseForm.Expression or CycloneDxLicenseForm.Id;
                 internal bool FileOnly => ValidShape && Term is { Kind: TermKind.Name, Text: { } name } && IsFileReference(name);

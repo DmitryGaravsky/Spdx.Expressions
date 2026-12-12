@@ -167,7 +167,7 @@ namespace Spdx.Compliance {
         }
         void RecordKnownMismatchedSelection() {
             if(selection is { } requested && primary is { } source &&
-                (source.Evidence.Key != requested.SourceKey || source.Evidence.Text is { } text && text != requested.Selections.SourceText))
+                SelectionBinding.HasKnownMismatch(requested, source.Evidence.Key, source.Evidence.Text, token))
                 RecordRejectedSelection();
         }
         void RecordRejectedSelection() {
@@ -384,11 +384,11 @@ namespace Spdx.Compliance {
                 return new(null, SelectionBindingStatus.Rejected);
             bool unavailable = primary is null || primary.IndependentEvaluation?.IsComplete == false ||
                 primary.Evidence.Kind == LicenseEvidenceKind.Unavailable;
-            var binding = ComplianceEngine.BindSelection(selection, primary?.Evidence.Key, primary?.Evidence.Text,
+            var binding = SelectionBinding.Bind(selection, primary?.Evidence.Key, primary?.Evidence.Text,
                 primary?.Comparable, unavailable, token, budget);
             if(binding.Rejected)
                 RecordRejectedSelection();
-            else if(binding.Status == SelectionBindingStatus.Unavailable)
+            else if(binding.Unavailable)
                 comparisonComplete = false;
             return binding;
         }

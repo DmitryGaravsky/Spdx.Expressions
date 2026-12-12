@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using Spdx.Expressions;
@@ -45,8 +46,15 @@ namespace Spdx.Compliance {
     /// <param name="Action">The step that becomes applicable on that route.</param>
     public sealed record ComplianceBranchCondition(ImmutableArray<OrSelection> RequiredChoices, ComplianceAction Action);
     /// <summary>Known steps for one evaluation, in source traversal order within each collection.</summary>
+    /// <remarks>The default <c>System.Text.Json</c> converter supports serialization. Deserialization of an otherwise
+    /// valid JSON object throws <see cref="NotSupportedException"/>.
+    /// Evaluate the original inputs again and project their actions.</remarks>
     /// <param name="CurrentActions">Steps on the active route, including those of mandatory AND operands beside a blocker.</param>
     /// <param name="BranchConditions">Steps on eligible routes contingent on missing OR choices.</param>
     public sealed record ComplianceActionSummary(ImmutableArray<ComplianceAction> CurrentActions,
-        ImmutableArray<ComplianceBranchCondition> BranchConditions);
+        ImmutableArray<ComplianceBranchCondition> BranchConditions) : IJsonOnDeserialized {
+        void IJsonOnDeserialized.OnDeserialized() {
+            ResultJson.RejectDeserialization();
+        }
+    }
 }

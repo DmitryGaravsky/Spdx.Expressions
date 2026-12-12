@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version">
   <PropertyGroup>
-    <ComplianceVersion Condition="'$(ComplianceVersion)' == ''">0.4.0</ComplianceVersion>
+    <ComplianceVersion Condition="'$(ComplianceVersion)' == ''">0.5.0</ComplianceVersion>
     <Version>$(ComplianceVersion)</Version>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Description>Offline license policy evaluation for SPDX expressions, attributed license evidence and CycloneDX 1.6 JSON.</Description>
-    <PackageReleaseNotes>Adds EvaluateEvidence for a primary declaration, an optional conclusion and additional license evidence. Inspect individual sources, structural matches, typed causes and coverage when limits stop evaluation. Aggregation retains the full evidence for each occurrence.</PackageReleaseNotes>
+    <PackageReleaseNotes>Checks CycloneDX report integrity before aggregation, applies shared evidence budgets across each document and distinguishes unavailable replay from a rejected choice. Inspect EvidenceLimits and HasMatchingEvidence(). System.Text.Json omits absent raw fields and rejects deserialization of composite results. Save inputs and selections for re-evaluation.</PackageReleaseNotes>
     <PackageTags>spdx;license;policy;cyclonedx;sbom</PackageTags>
   </PropertyGroup>
   <ItemGroup>

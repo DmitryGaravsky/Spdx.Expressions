@@ -128,9 +128,15 @@ namespace Spdx.Compliance {
         EvidenceUninterpreted
     }
     /// <summary>An immutable explanation for an expression, operand or declaration-level decision.</summary>
+    /// <remarks>The default <c>System.Text.Json</c> converter supports serialization. Deserialization of an otherwise
+    /// valid JSON object throws <see cref="NotSupportedException"/>.
+    /// Evaluate the original inputs again to obtain a finding.</remarks>
     /// <param name="Decision">Policy outcome.</param>
     /// <param name="Reason">Machine-readable reason.</param>
-    public sealed record ComplianceFinding(ComplianceDecision Decision, ComplianceReason Reason) {
+    public sealed record ComplianceFinding(ComplianceDecision Decision, ComplianceReason Reason) : IJsonOnDeserialized {
+        void IJsonOnDeserialized.OnDeserialized() {
+            ResultJson.RejectDeserialization();
+        }
         /// <summary>Gets the original operand text, when applicable.</summary>
         public string? Operand { get; internal init; }
         /// <summary>Gets the range in the original input string, when applicable.</summary>
@@ -223,13 +229,19 @@ namespace Spdx.Compliance {
     /// <param name="CatalogSha256">Digest of the separately pinned correction catalog, when configured.</param>
     public sealed record CompliancePolicyIdentity(string Id, int SchemaVersion, string Sha256, string? CatalogSha256);
     /// <summary>The evaluation of one license field in original source coordinates.</summary>
+    /// <remarks>The default <c>System.Text.Json</c> converter supports serialization. Deserialization of an otherwise
+    /// valid JSON object throws <see cref="NotSupportedException"/>.
+    /// Evaluate the original inputs again to obtain an evaluation.</remarks>
     /// <param name="Policy">Exact policy identity.</param>
     /// <param name="Profile">Requested profile name.</param>
     /// <param name="SourceText">Original decoded string for the finding tree, when available.</param>
     /// <param name="Finding">Decision and explanation.</param>
     /// <param name="IsComplete">False if a resource limit prevented complete evaluation.</param>
     public sealed record ComplianceEvaluation(CompliancePolicyIdentity Policy, string Profile, string? SourceText,
-        ComplianceFinding Finding, bool IsComplete) {
+        ComplianceFinding Finding, bool IsComplete) : IJsonOnDeserialized {
+        void IJsonOnDeserialized.OnDeserialized() {
+            ResultJson.RejectDeserialization();
+        }
         /// <summary>Gets the matched schema 2 profile name, which together with <see cref="Policy"/> identifies
         /// the effective rules. Null indicates a missing profile or the legacy schema 1 result contract.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

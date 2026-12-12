@@ -41,7 +41,13 @@ namespace Spdx.Compliance {
             var evidence = ImmutableArray.CreateBuilder<CycloneDxComponentEvidence>();
             var report = AnalyzeCore(document, policy, context, limits, contextForComponent, options, optionsForComponent,
                 evidence, cancellationToken);
-            return new(report, evidence.ToImmutable());
+            var analysis = evidence.Count == 0 ? CycloneDxAnalysisIdentity.Empty : new CycloneDxAnalysisIdentity();
+            for(int index = 0; index < evidence.Count; index++) {
+                cancellationToken.ThrowIfCancellationRequested();
+                evidence[index] = evidence[index] with { Binding = new(analysis, index) };
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(report with { Analysis = analysis }, evidence.ToImmutable());
         }
         static CycloneDxReport AnalyzeCore(Stream document, CompliancePolicy policy, ComplianceContext? context, ComplianceLimits? limits,
             Func<ComponentOccurrence, ComplianceContext?>? contextForComponent, CycloneDxEvidenceOptions? options,
@@ -53,7 +59,7 @@ namespace Spdx.Compliance {
             if(context?.SelectedBranch is not null && (evidence is not null || policy.VerifyConclusions))
                 throw new ArgumentException("Supply legacy branch choices through the per-component context callback.", nameof(context));
             limits ??= new();
-            limits.Validate();
+            limits.ValidateCycloneDx();
             var mode = policy.VerifyConclusions ? CycloneDxConclusionMode.AcceptUniqueSelection : CycloneDxConclusionMode.Legacy;
             var interpretation = new CycloneDxInterpretation(mode, policy.VerifyConclusions).With(options);
             JsonDocument json;
@@ -62,10 +68,10 @@ namespace Spdx.Compliance {
                 json = Input.Parse(bytes, limits.MaxJsonDepth, cancellationToken);
             }
             catch(InputLimitException) {
-                return Failure(policy, CycloneDxIssueCode.InputLimit, ByteLimitMessage);
+                return Failure(policy, CycloneDxIssueCode.InputLimit, ByteLimitMessage, limits.MaxInputBytes);
             }
             catch(InputDepthException) {
-                return Failure(policy, CycloneDxIssueCode.DepthLimit, DepthLimitMessage);
+                return Failure(policy, CycloneDxIssueCode.DepthLimit, DepthLimitMessage, limits.MaxJsonDepth);
             }
             catch(JsonException exception) {
                 return Failure(policy, CycloneDxIssueCode.InvalidJson, exception.Message);
@@ -80,8 +86,9 @@ namespace Spdx.Compliance {
                 return traversal.Run(root);
             }
         }
-        static CycloneDxReport Failure(CompliancePolicy policy, CycloneDxIssueCode code, string message) {
-            return new(policy.Identity, [], [new(code, "", message)], false, 0, 0);
+        static CycloneDxReport Failure(CompliancePolicy policy, CycloneDxIssueCode code, string message, int? limit = null) {
+            var issue = new CycloneDxIssue(code, "", message) { Limit = limit, ObservedLowerBound = limit + 1L };
+            return new(policy.Identity, [], [issue], false, 0, 0);
         }
     }
     sealed class ComponentTraversal(CompliancePolicy policy, ComplianceContext fallback, int maximum,
@@ -113,7 +120,9 @@ namespace Spdx.Compliance {
             else if(toolNodes.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Array))
                 Invalid("/metadata/tools", ExpectedTools);
             token.ThrowIfCancellationRequested();
-            return new(policy.Identity, findings.ToImmutable(), issues.ToImmutable(), complete, findings.Count - tools, tools);
+            return new(policy.Identity, findings.ToImmutable(), issues.ToImmutable(), complete, findings.Count - tools, tools) {
+                EvidenceLimits = budget.Diagnostics
+            };
         }
         void VisitArray(JsonElement collection, string pointer, ComponentRole role) {
             if(stopped || collection.ValueKind == JsonValueKind.Undefined)
@@ -152,14 +161,9 @@ namespace Spdx.Compliance {
             else if(options?.CorrectionSubject is not null)
                 throw new ArgumentException("Supply the declared correction artifact kind with a trusted subject.", nameof(options));
             var interpretation = defaults.With(options?.Evidence);
-            ComponentCompliance result;
-            if(evidence is null && interpretation is { Mode: CycloneDxConclusionMode.Legacy, AllPresence: false })
-                result = ComponentLicenses.Evaluate(node, occurrence, policy, context, token);
-            else {
-                var analysis = new ComponentLicenses.EvidenceEvaluation(occurrence, policy, context, interpretation,
-                    options?.Selection, budget, token);
-                result = analysis.Run(node, evidence, options);
-            }
+            var analysis = new ComponentLicenses.EvidenceEvaluation(occurrence, policy, context, interpretation,
+                options?.Selection, budget, token);
+            var result = analysis.Run(node, evidence, options);
             findings.Add(result);
             complete &= result.Evaluation.IsComplete;
             if(role == ComponentRole.Tool)
@@ -180,7 +184,10 @@ namespace Spdx.Compliance {
         void Stop(string pointer) {
             stopped = true;
             complete = false;
-            issues.Add(new(CycloneDxIssueCode.FindingLimit, pointer, FindingLimit));
+            issues.Add(new(CycloneDxIssueCode.FindingLimit, pointer, FindingLimit) {
+                Limit = maximum,
+                ObservedLowerBound = maximum + 1L
+            });
         }
     }
 }

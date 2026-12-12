@@ -1,6 +1,6 @@
 # Stable decision semantics
 
-Contract revision 1 applies to ordinary license evaluations in Spdx.Compliance 0.1.0 through 0.4.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
+Contract revision 1 defines the ordinary decision matrices in Spdx.Compliance 0.5.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
 
 Starting with 0.2.0, `EvaluateParsed` applies these rules to an admitted original syntax
 tree. `OrSelectionSet.ApplySelections` uses the same validation for exact selection
@@ -102,6 +102,24 @@ This table applies for every combination of unselected siblings, at every nestin
 
 * **Unknown (S1).** Missing license data, whole-field `NOASSERTION` and an exhausted expression budget can produce `Unknown` for the input. A syntactically valid, unrecognized license ID produces `Review / UnknownId`. The matrices cover operands of successfully parsed SPDX expressions. If a future input model admits an unknown operand, preserve missing information: `Allow AND Unknown` and `Deny OR Unknown` yield `Unknown` in the absence of an independent review reason. A proven denial on a mandatory route still yields `Deny`.
 * **Invalid (S2).** A malformed declaration, such as `MIT OR (`, fails as a whole. A stale, conflicting or invalid selection set is rejected atomically with `Invalid / SelectionMismatch`. No decisions are inferred from a usable prefix or a partly accepted set. `Invalid` as a hypothetical child has no public aggregation table. On a parsed declaration, an explicit presence ban can give the top-level `Deny / ProhibitedPresence` even for an unselected occurrence or a rejected selection. The underlying finding remains available.
+
+In 0.5.0, selection admission distinguishes a disproved binding from a check
+that a limit interrupted. This applies to text and parsed evaluations,
+conclusion replay, evidence sets and CycloneDX occurrences.
+
+| What the evaluator establishes | Selection outcome |
+| --- | --- |
+| A known wrong source key, stale exact text or mixed choice modes | Reject with `SelectionMismatch`, even if a separate limit keeps the assessment incomplete. |
+| Admitted syntax proves a mismatch in the OR spans, indices or active route | Reject the whole batch with `SelectionMismatch`. |
+| The available source could match, but a limit prevents testing its binding | Leave the selection unavailable and the assessment incomplete. Report `Unknown / LimitExceeded` if no stronger fact applies. |
+| The entire batch binds | Use the admitted batch for the applicable decision or replay, subject to the remaining policy and evidence checks. |
+
+When native admission stops before a tree is available, a matching batch,
+an explicit empty batch, and legacy branch text can all remain unavailable.
+Tree-dependent claims about their validity wait for admission. Retain the
+native limit diagnostic even when a mismatch already established determines
+the finding. Neither rejected nor unavailable requests activate any entries
+in the affected evaluation. Incomplete assessments suppress effective advice.
 
 ## Current actions and branch conditions (S3)
 
@@ -246,8 +264,6 @@ The original evaluation still supplies the decision, obligations and replay evid
 
 ## Comparing and evaluating a conclusion
 
-The combined decision contract below was introduced for `EvaluateConclusion` in 0.2.0
-and remains in effect in 0.4.0.
 Each input must be a successful parse. Field-less and malformed inputs can be
 handled through the ordinary field API. The combined operation checks each
 input against the policy's parser ceilings before traversing it.
@@ -268,6 +284,12 @@ the comparison follows groups and ORs and distinguishes zero, one and multiple
 paths. An AND cannot be reduced to an atom by OR choices. For a changed compound
 with potentially relevant choices, the operation requires an explicit replay.
 Ambiguity and the need for a binding are completed assessments.
+
+An explicit request, including an empty, rejected or unavailable batch,
+blocks inference. Binding and acceptance are separate checks. An admitted
+declaration can establish a binding mismatch when the conclusion exceeds a
+ceiling. A successful binding in that case still leaves the comparison
+incomplete and cannot establish agreement.
 
 Audit is the default. It leaves an inferred disagreement unresolved and
 computes its hypothetical replay separately. `AcceptUniqueSelection` permits
@@ -302,9 +324,10 @@ alongside an ordinary denial. The replay's own actions remain available through
 
 ## CycloneDX evidence precedence
 
-Schema 1 and schema 2 with verification omitted or disabled use the original
-primary evaluation and observation comparison in `Analyze`. Combined evidence
-evaluation is enabled by the schema 2 preset or by detailed analysis with
+Schema 1 and schema 2 with verification omitted or disabled use the legacy
+primary evaluation and observation comparison in `Analyze`. Both report APIs
+apply the [cumulative evidence budgets](compliance.md#cyclonedx-limits-and-coverage).
+Combined evidence evaluation is enabled by the schema 2 preset or by detailed analysis with
 independently selected interpretation, whole-evidence presence or explicit replay.
 The adapter uses the same structural comparison and replay rules for eligible
 field pairs and records every contributing field by JSON Pointer.
@@ -314,7 +337,7 @@ field pairs and records every contributing field by JSON Pointer.
 | A configured presence rule matches in the primary, eligible pair or additional scanned fields | `Deny / ProhibitedPresence`. Check the paired declaration before the conclusion and retain all hits at their original spans. Whole-evidence checking extends the scan to the other primary and observed fields in projection order. |
 | The primary license or an applicable route of the eligible declaration is denied | Preserve the denial at its original field pointer, including when comparison or binding remains unresolved. Readable fields in a structurally eligible pair can contribute mandatory denials even when the other field exceeds a budget. A denial in an unrelated observation is independent evidence. |
 | The primary field is invalid or a supplied selection fails to bind | Preserve the invalid finding with its original reason. |
-| Required evidence work exceeds a budget | Incomplete `Unknown / LimitExceeded`. An independent denial or invalidity still wins with incomplete coverage. The requested source remains fixed. |
+| Required evidence work exceeds a budget | Incomplete `Unknown / LimitExceeded` in combined evaluation or on a cumulative evidence stop. An independent denial or invalidity still wins with incomplete coverage. Replay can remain unavailable if the scan cannot establish the target's role. |
 | Disagreement, malformed evidence or a failed correction check remains | Review with the contributing causes. Structural ambiguity and a missing compound binding are available on the comparison when an eligible pair was fully evaluated. |
 | The relationship is verified or comparison is unnecessary | Use the applicable ordinary result. For a verified pair evaluate the active declaration and the primary conclusion, retaining the stricter result. |
 
@@ -337,8 +360,9 @@ available for inspection through the detailed evidence.
 The ordinary schema 1 report retains its original action projection alongside
 a stronger denial. Detailed reports and CycloneDX aggregates use the occurrence's
 correction result when projecting advice for either schema.
-An occurrence with unfinished evidence work has no accepted comparison or effective
-advice. Fully evaluated occurrences keep their local outcomes if a later document
+Unfinished evidence work prevents an effective allowance or action based on that
+work. Detailed evidence may still expose a comparison completed before a later
+stop. Fully evaluated occurrences keep their local outcomes if a later document
 limit leaves the overall report incomplete.
 
 ## Trusted corrections and aggregate coverage
@@ -359,9 +383,9 @@ Use both the coverage and the selected decisions when interpreting that subset.
 
 ## Attributed license evidence precedence
 
-The following matrix applies to `ComplianceEngine.EvaluateEvidence` in
-Spdx.Compliance 0.4.0. It uses caller-designated primary and conclusion
-positions, and independently processes applicable additional observations.
+The following matrix applies to `ComplianceEngine.EvaluateEvidence`. It uses
+caller-designated primary and conclusion positions and independently processes
+applicable additional observations.
 The [evidence guide](compliance-evidence.md) describes the contracts and
 source coordinates. Use the CycloneDX rules above for its report adapter.
 

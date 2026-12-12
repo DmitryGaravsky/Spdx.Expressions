@@ -10,13 +10,14 @@ using NuGet.Versioning;
 namespace Spdx.Compliance {
     readonly record struct CorrectionClaim(int IdCount, string? Id, int SourceCount, string? Source) {
         internal bool IsMarked => IdCount != 0 || SourceCount != 0;
-        internal static CorrectionClaim Read(JsonElement component, CorrectionProperties markers, CancellationToken token) {
+        internal static CorrectionClaim Read(JsonElement component, CorrectionProperties markers, CancellationToken token, EvidenceBudget budget) {
             int ids = 0, sources = 0;
             string? id = null, source = null;
             var properties = component.Get("properties");
             if(properties.ValueKind == JsonValueKind.Array) {
                 foreach(var property in properties.EnumerateArray()) {
                     token.ThrowIfCancellationRequested();
+                    budget.TakeWork();
                     string? name = property.Text("name");
                     if(name == markers.Id) {
                         ids++;
@@ -126,7 +127,8 @@ namespace Spdx.Compliance {
             int order = VersionComparer.VersionRelease.Compare(min, max);
             return order > 0 || (order == 0 && !(range.IsMinInclusive && range.IsMaxInclusive));
         }
-        internal CorrectionFinding Check(JsonElement component, CorrectionClaim claim, CancellationToken token) {
+        internal CorrectionFinding Check(JsonElement component, CorrectionClaim claim, CancellationToken token, EvidenceBudget budget,
+            string? licenseText) {
             if(string.IsNullOrWhiteSpace(claim.Id) || claim.Source != source)
                 return Result(CorrectionStatus.InvalidProvenance);
             string? name = component.Text("name"), rawVersion = component.Text("version");
@@ -134,7 +136,7 @@ namespace Spdx.Compliance {
                 return Result(CorrectionStatus.PackageIdentityMismatch);
             if(artifactKinds.TryGetValue(claim.Id, out var kind) && kind != NuGetKind)
                 return Result(CorrectionStatus.WrongArtifactKind);
-            var rule = Find(name!, version, token);
+            var rule = Find(name!, version, token, budget);
             if(rule is null || rule.Id != claim.Id)
                 return Result(CorrectionStatus.SelectorMismatch);
             var entries = component.Get("licenses");
@@ -142,20 +144,21 @@ namespace Spdx.Compliance {
                 entries[0].Get("expression").ValueKind != JsonValueKind.Undefined)
                 return Result(CorrectionStatus.LicenseMismatch);
             var license = entries[0].Get("license");
-            if(license.Text("acknowledgement") != "concluded" || !Matches(license, "id", rule.LicenseId) ||
-                !Matches(license, "name", rule.Name) || !Matches(license, "url", rule.Url))
+            if(license.Text("acknowledgement") != "concluded" || !Matches(license, "id", rule.LicenseId, licenseText) ||
+                !Matches(license, "name", rule.Name, licenseText) || license.Text("url") != rule.Url)
                 return Result(CorrectionStatus.LicenseMismatch);
             return Result(CorrectionStatus.Verified);
             CorrectionFinding Result(CorrectionStatus status) {
                 return new(claim.Id, claim.Source, status, Digest);
             }
         }
-        Rule? Find(string name, NuGetVersion version, CancellationToken token) {
+        Rule? Find(string name, NuGetVersion version, CancellationToken token, EvidenceBudget budget) {
             if(!packages.TryGetValue(name, out var candidates))
                 return null;
             Rule? firstRange = null;
             foreach(var candidate in candidates) {
                 token.ThrowIfCancellationRequested();
+                budget.TakeWork();
                 if(!candidate.Range.Satisfies(version))
                     continue;
                 // Exact pins outrank ranges; preserve catalog order within each selector class.
@@ -165,8 +168,9 @@ namespace Spdx.Compliance {
             }
             return firstRange;
         }
-        static bool Matches(JsonElement value, string key, string? expected) {
-            return expected is null ? value.Get(key).ValueKind == JsonValueKind.Undefined : value.Text(key) == expected;
+        static bool Matches(JsonElement value, string key, string? expected, string? text) {
+            var kind = value.Get(key).ValueKind;
+            return expected is null ? kind == JsonValueKind.Undefined : kind == JsonValueKind.String && text == expected;
         }
         static CompliancePolicyException Invalid(string message) {
             return new(CompliancePolicyError.InvalidCatalog, message);

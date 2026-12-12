@@ -1,8 +1,8 @@
 # Evaluate attributed license evidence
 
-Spdx.Compliance 0.4.0 adds `ComplianceEngine.EvaluateEvidence` for direct
-consumers. Evaluate one subject under one policy and profile. Supply its primary
-license, an optional designated conclusion, and any additional evidence. The
+`ComplianceEngine.EvaluateEvidence` evaluates one subject under one policy
+and profile. Supply its primary license, an optional designated conclusion, and
+any additional evidence. The
 result keeps the individual assessments, the fixed pair's comparison and a
 single effective decision. File inspection, source selection, interpretation,
 and gathering external documents belong to the caller. For CycloneDX JSON use
@@ -86,6 +86,17 @@ also bind to a comparable primary with no designated conclusion. Check
 `HasRequestedSelection` and `RequestedSelection` to distinguish a request
 from admission and inspect the comparison and causes for its verification.
 An open choice can remain after a verified partial selection.
+
+A request counts as explicit even if the request itself exceeds the admission
+budget. `HasRequestedSelection` then remains true and `RequestedSelection`
+can be null. Inference stays disabled for every explicit request, including
+an empty batch. A recorded `SelectionMismatch` identifies a disproved binding.
+When syntax admission or a cumulative budget leaves the binding or
+replay unavailable, inspect the limit causes and coverage. Established facts,
+including an independent denial or a mismatch established before the stop,
+can still determine the effective decision. See the
+[persistence example](compliance.md#export-results-and-persist-a-choice) for
+saving the exact request and rechecking it against a current scan.
 
 Applicable additional SPDX sources compare to the **original** primary when
 comparable. An `Observed` source can also agree with an accepted conclusion
