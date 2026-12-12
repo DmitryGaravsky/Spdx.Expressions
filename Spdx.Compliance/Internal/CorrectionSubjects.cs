@@ -36,8 +36,9 @@ namespace Spdx.Compliance {
             var rule = ReadRule(entry, id);
             list.Add(new(rule, range));
         }
-        internal CorrectionFinding Check(CorrectionAssertion assertion, TrustedCorrectionSubject? subject, CancellationToken token) {
-            var applicability = FindSubject(assertion.ArtifactKind, subject, token, out var rule);
+        internal CorrectionFinding Check(CorrectionAssertion assertion, TrustedCorrectionSubject? subject, CancellationToken token,
+            EvidenceBudget? budget) {
+            var applicability = FindSubject(assertion.ArtifactKind, subject, token, budget, out var rule);
             bool sourceMatches = assertion.Source == source;
             CorrectionStatus status;
             if(string.IsNullOrWhiteSpace(assertion.Id) || !sourceMatches)
@@ -63,7 +64,8 @@ namespace Spdx.Compliance {
                 ApplicableRuleId = rule?.Id
             };
         }
-        CorrectionApplicability FindSubject(string kind, TrustedCorrectionSubject? subject, CancellationToken token, out Rule? match) {
+        CorrectionApplicability FindSubject(string kind, TrustedCorrectionSubject? subject, CancellationToken token, EvidenceBudget? budget,
+            out Rule? match) {
             match = null;
             if(!subjectKinds.Contains(kind))
                 return CorrectionApplicability.UnsupportedArtifactKind;
@@ -81,6 +83,7 @@ namespace Spdx.Compliance {
             bool unresolvedRange = false;
             foreach(var candidate in candidates) {
                 token.ThrowIfCancellationRequested();
+                budget?.TakeWork();
                 if(candidate.Range is { } range) {
                     if(version is null) {
                         unresolvedRange = true;

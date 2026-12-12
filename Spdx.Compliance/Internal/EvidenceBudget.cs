@@ -7,8 +7,16 @@ namespace Spdx.Compliance {
         long inputCharacters;
         long work;
         long projectedCharacters;
+        internal bool AllInputCharactersUsed => inputCharacters == limits.MaxLicenseEvidenceCharacters;
         internal void CheckNextEntry() {
             Check(LicenseEvidenceLimitKind.Entries, limits.MaxLicenseEvidenceEntries, entries + 1, null);
+        }
+        internal LicenseEvidenceLimitExceeded? TryTakeEntry() {
+            long next = entries + 1;
+            if(next > limits.MaxLicenseEvidenceEntries)
+                return new(LicenseEvidenceLimitKind.Entries, limits.MaxLicenseEvidenceEntries, next, null);
+            entries = next;
+            return null;
         }
         internal void Admit(LicenseEvidence evidence) {
             CheckNextEntry();
@@ -20,7 +28,7 @@ namespace Spdx.Compliance {
         internal void Admit(ConclusionSelection selection) {
             TakeInputCharacters((long)selection.SourceKey.Length + selection.Selections.SourceText.Length);
         }
-        internal void TakeWork(int count = 1, SpdxSourceSpan? span = null) {
+        internal void TakeWork(long count = 1, SpdxSourceSpan? span = null) {
             long next = work + count;
             Check(LicenseEvidenceLimitKind.EvaluationWork, limits.MaxLicenseEvidenceWork, next, span);
             work = next;
@@ -31,9 +39,15 @@ namespace Spdx.Compliance {
             projectedCharacters = next;
         }
         void TakeInputCharacters(long count) {
+            if(TryTakeInputCharacters(count) is { } limit)
+                throw new EvidenceLimitException(limit);
+        }
+        internal LicenseEvidenceLimitExceeded? TryTakeInputCharacters(long count) {
             long next = inputCharacters + count;
-            Check(LicenseEvidenceLimitKind.InputCharacters, limits.MaxLicenseEvidenceCharacters, next, null);
+            if(next > limits.MaxLicenseEvidenceCharacters)
+                return new(LicenseEvidenceLimitKind.InputCharacters, limits.MaxLicenseEvidenceCharacters, next, null);
             inputCharacters = next;
+            return null;
         }
         static void Check(LicenseEvidenceLimitKind kind, int limit, long observed, SpdxSourceSpan? span) {
             if(observed > limit)
@@ -43,5 +57,6 @@ namespace Spdx.Compliance {
     sealed class EvidenceLimitException(LicenseEvidenceLimitExceeded limit) : Exception {
         internal LicenseEvidenceLimitExceeded Limit { get; } = limit;
         internal string? SourceKey { get; set; }
+        internal ComplianceFinding? CompletedFinding { get; set; }
     }
 }

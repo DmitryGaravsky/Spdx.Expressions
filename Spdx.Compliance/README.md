@@ -7,7 +7,7 @@ attributed license evidence and CycloneDX 1.6 component occurrences against a
 caller-supplied distribution policy.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.4.0
+dotnet add package Spdx.Compliance --version 0.5.0
 ```
 
 This example checks a package's license field alongside an independently recorded
@@ -98,12 +98,27 @@ A verified correction confirms the assertion matches the pinned rule. Distributi
 applicable policy rules and evidence. A complete document report describes the evaluated
 occurrences and does not issue a release approval.
 
-Version 0.4.0 declares minimum dependency versions of Spdx.Expressions 1.2.0 and
+## Upgrading from 0.4.0
+
+- Both CycloneDX entry points share four evidence budgets across the document.
+  Check `IsComplete` and inspect `EvidenceLimits` even when `Issues` is empty.
+  A limit can prevent verification of a recorded choice. A confirmed mismatch
+  still rejects the choice.
+- Keep each detailed report with its original rows. `HasMatchingEvidence()` checks
+  their association independently of completion. Aggregation rejects inconsistent
+  reports before filtering. Changing an occurrence's source or replacing its
+  evaluation with a different finding detaches the copy's evidence.
+- System.Text.Json omits absent raw CycloneDX fields and preserves explicit nulls.
+  Reading composite results back into engine types is unsupported and can now
+  throw `NotSupportedException`. Store the original inputs and explicit selections
+  to run the evaluation again. Export diagnostic details and source keys explicitly.
+
+Version 0.5.0 declares minimum dependency versions of Spdx.Expressions 1.2.0 and
 NuGet.Versioning 8.0.0.
 The application supplies all policy data and evidence. Evaluation performs no network
 or filesystem access.
 
-See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.4.0/docs/compliance.md)
-and the [license evidence guide](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.4.0/docs/compliance-evidence.md).
-Check package availability on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.4.0)
-and find distributed assets and checksums in the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.4.0).
+See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.5.0/docs/compliance.md)
+and the [license evidence guide](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.5.0/docs/compliance-evidence.md).
+Check package availability on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.5.0)
+and find distributed assets and checksums in the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.5.0).

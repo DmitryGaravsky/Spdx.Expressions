@@ -68,10 +68,14 @@ namespace Spdx.Compliance {
         /// <remarks>Schema 2 catalogs containing only non-NuGet rules can be pinned without CycloneDX claim markers.</remarks>
         public CorrectionFinding VerifyCorrection(CorrectionAssertion assertion, TrustedCorrectionSubject? subject = null,
             CancellationToken cancellationToken = default) {
+            return VerifyCorrection(assertion, subject, cancellationToken, null);
+        }
+        internal CorrectionFinding VerifyCorrection(CorrectionAssertion assertion, TrustedCorrectionSubject? subject,
+            CancellationToken cancellationToken, EvidenceBudget? budget) {
             ArgumentNullException.ThrowIfNull(assertion);
             ArgumentException.ThrowIfNullOrWhiteSpace(assertion.ArtifactKind);
             cancellationToken.ThrowIfCancellationRequested();
-            return Catalog is { } catalog ? catalog.Check(assertion, subject, cancellationToken)
+            return Catalog is { } catalog ? catalog.Check(assertion, subject, cancellationToken, budget)
                 : new(assertion.Id, assertion.Source, CorrectionStatus.Unverified, null) {
                     ArtifactKind = assertion.ArtifactKind,
                     Applicability = CorrectionApplicability.NotChecked
@@ -234,7 +238,7 @@ namespace Spdx.Compliance {
         }
         internal PolicyTerms Terms { get; }
         internal FrozenDictionary<string, PolicyProfile> Profiles { get; }
-        internal FrozenSet<string> GlobalProhibitions { get; }
+        internal FrozenDictionary<PolicyTerm, string> GlobalProhibitions { get; }
         internal FrozenDictionary<string, NamedRule> Names { get; }
         internal FrozenDictionary<(string Package, string License, string Id), PendingCorrection> Pending { get; }
         internal PolicyProfile? GetProfile(string? name) {

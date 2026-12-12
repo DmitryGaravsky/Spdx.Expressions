@@ -659,6 +659,17 @@ namespace Spdx.Compliance.Tests {
             foreach(var analysis in Both(text, policy, selection)) {
                 var result = analysis.GetReviewConcerns();
                 Assert.That(result.Status, Is.EqualTo(ComplianceReviewStatus.Incomplete));
+                Assert.That(result.Issues.Select(issue => issue.Reason), Is.EqualTo(new[] { LimitExceeded, ProfileUnconfigured }));
+                Assert.That(result.Issues[0].Finding, Is.SameAs(analysis.Evaluation.Finding));
+                Assert.That(result.Issues[1].Finding, Is.Null);
+                Assert.That(analysis.Root, Is.Null);
+                Assert.That(analysis.GetAllowedRoute(), Is.Null);
+                Assert.That(analysis.GetCategoryAnalysis().IsComplete, Is.False);
+            }
+            var stale = new ComplianceContext { Profile = "missing", OrSelections = new("MIT OR GPL-2.0-only", []) };
+            foreach(var analysis in Both(text, policy, stale)) {
+                var result = analysis.GetReviewConcerns();
+                Assert.That(result.Status, Is.EqualTo(ComplianceReviewStatus.Incomplete));
                 Assert.That(result.Issues.Select(issue => issue.Reason), Is.EqualTo(new[] { SelectionMismatch, LimitExceeded, ProfileUnconfigured }));
                 Assert.That(result.Issues[0].Finding, Is.SameAs(analysis.Evaluation.Finding));
                 Assert.That(result.Issues[1].Finding, Is.SameAs(analysis.Evaluation.Finding.Children.Single()));

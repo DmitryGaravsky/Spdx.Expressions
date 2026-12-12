@@ -41,7 +41,7 @@ namespace Spdx.Compliance {
                 return Result(policy, context, expression.SourceText, UnconfiguredProfile(context));
             var failure = CheckParsedAdmission(expression, policy, cancellationToken);
             if(failure is not null)
-                return ProjectFieldFailure(expression.SourceText, policy, context, failure, complete: false);
+                return ProjectFieldFailure(expression.SourceText, policy, context, failure, cancellationToken, complete: false);
             return EvaluateExpression(expression, policy, context, prohibited, cancellationToken);
         }
         internal static ComplianceFinding? CheckParsedAdmission(SpdxParsedExpression syntax, CompliancePolicy policy,
@@ -65,14 +65,14 @@ namespace Spdx.Compliance {
             return EvaluateReadField(field, policy, context, prohibited, idSlot, token);
         }
         internal static ComplianceEvaluation EvaluateReadField(SpdxLicenseFieldResult field, CompliancePolicy policy,
-            ComplianceContext context, PolicyPresence prohibited, bool idSlot, CancellationToken token) {
+            ComplianceContext context, PolicyPresence prohibited, bool idSlot, CancellationToken token, EvidenceBudget? budget = null) {
             var syntax = AdmittedFieldExpression(field, idSlot);
             if(syntax is not null)
-                return EvaluateExpression(syntax, policy, context, prohibited, token);
+                return EvaluateExpression(syntax, policy, context, prohibited, token, budget);
             if(field.Expression is null)
-                return FieldFailure(field.SourceText, policy, context, field.Kind, [.. field.Diagnostics], idSlot);
+                return FieldFailure(field.SourceText, policy, context, field.Kind, [.. field.Diagnostics], idSlot, token);
             var invalid = new ComplianceFinding(Invalid, WrongField);
-            return ProjectFieldFailure(field.SourceText, policy, context, invalid, complete: true);
+            return ProjectFieldFailure(field.SourceText, policy, context, invalid, token, complete: true);
         }
         internal static SpdxParsedExpression? AdmittedFieldExpression(SpdxLicenseFieldResult? field, bool idSlot) {
             var syntax = field?.Expression;
@@ -83,7 +83,7 @@ namespace Spdx.Compliance {
                 SpdxLicenseRegistry.Default.TryGetLicense(syntax.SourceText, out _);
         }
         internal static ComplianceEvaluation FieldFailure(string? text, CompliancePolicy policy, ComplianceContext context,
-            SpdxLicenseFieldKind kind, ImmutableArray<SpdxDiagnostic> diagnostics, bool idSlot) {
+            SpdxLicenseFieldKind kind, ImmutableArray<SpdxDiagnostic> diagnostics, bool idSlot, CancellationToken token) {
             var finding = kind switch {
                 SpdxLicenseFieldKind.Missing => new ComplianceFinding(Unknown, FieldMissing),
                 SpdxLicenseFieldKind.Empty => new(Invalid, FieldEmpty),
@@ -93,20 +93,26 @@ namespace Spdx.Compliance {
                 SpdxLicenseFieldKind.InvalidSyntax => new(Invalid, InvalidSyntax),
                 _ => new(Invalid, WrongField)
             };
-            return ProjectFieldFailure(text, policy, context, finding with { Diagnostics = diagnostics },
+            return ProjectFieldFailure(text, policy, context, finding with { Diagnostics = diagnostics }, token,
                 complete: kind != SpdxLicenseFieldKind.LimitExceeded);
         }
-        static ComplianceEvaluation ProjectFieldFailure(string? text, CompliancePolicy policy, ComplianceContext context,
-            ComplianceFinding finding, bool complete) {
-            if(context.OrSelections is not null || (context.SelectedBranch is not null && finding.Decision != Invalid && complete))
+        internal static ComplianceEvaluation ProjectFieldFailure(string? text, CompliancePolicy policy, ComplianceContext context,
+            ComplianceFinding finding, CancellationToken token, bool complete) {
+            if(RejectFieldSelection(context, text, finding, complete, token))
                 finding = RejectSelection(finding, context.SelectedBranch);
             return Result(policy, context, text, finding, complete);
         }
+        static bool RejectFieldSelection(ComplianceContext context, string? text, ComplianceFinding finding, bool complete,
+            CancellationToken token) {
+            if(context.OrSelections is { } batch)
+                return complete || context.SelectedBranch is not null || SelectionBinding.HasKnownMismatch(batch, text, token);
+            return complete && context.SelectedBranch is not null && finding.Decision != Invalid;
+        }
         static ComplianceEvaluation EvaluateExpression(SpdxParsedExpression syntax, CompliancePolicy policy, ComplianceContext context,
-            PolicyPresence prohibited, CancellationToken token) {
+            PolicyPresence prohibited, CancellationToken token, EvidenceBudget? budget = null) {
             var profile = policy.Rules.GetProfile(context.Profile);
             var finding = profile is null ? UnconfiguredProfile(context) :
-                new ExpressionEvaluation(policy, profile, context, syntax, token).Run();
+                new ExpressionEvaluation(policy, profile, context, syntax, token, budget).Run();
             var explanation = ExpressionEvaluation.ApplyPresence(syntax, policy, prohibited, token, finding, context.SelectedBranch);
             return Result(policy, context, syntax.SourceText, explanation);
         }
@@ -150,7 +156,14 @@ namespace Spdx.Compliance {
                 SpdxLicenseRegistry.Default.TryGetLicense(term.BaseId, out var entry);
                 finding = finding with { CanonicalLicenseId = entry!.Identifier, IsDeprecated = entry.IsDeprecated };
             }
-            return finding with { TermAlias = rewrite.Evidence(budget, span) };
+            try {
+                return finding with { TermAlias = rewrite.Evidence(budget, span) };
+            }
+            catch(EvidenceLimitException error)
+                when(finding.Decision == Deny) {
+                error.CompletedFinding = finding with { Span = span };
+                throw;
+            }
         }
         static ComplianceFinding EvaluateExact(PolicyProfile profile, NoticeDelivery? delivery, PolicyTerm term, CancellationToken token,
             EvidenceBudget? budget, SpdxSourceSpan? span) {
@@ -201,13 +214,16 @@ namespace Spdx.Compliance {
         internal ComplianceFinding Run() {
             ResolveReferences();
             var root = syntax.Root;
-            while(root is SpdxGroupExpression group)
+            while(root is SpdxGroupExpression group) {
+                token.ThrowIfCancellationRequested();
+                budget?.TakeWork(span: group.Span);
                 root = group.Inner;
+            }
             SpdxOrExpression? legacyOuter = null;
             bool rejected;
             if(context.OrSelections is { } batch) {
                 if(context.SelectedBranch is null)
-                    selections = batch.Bind(syntax, token);
+                    selections = SelectionBinding.Bind(batch, syntax.SourceText, syntax, unavailable: false, token, budget).Entries;
                 rejected = selections is null;
             }
             else {
@@ -283,11 +299,18 @@ namespace Spdx.Compliance {
                 SpdxReferenceExpression reference => Reference(reference),
                 SpdxWithExpression pair => Pair(pair),
                 SpdxGroupExpression group => Group(group, outer),
-                SpdxAndExpression and => All(Children(and.Operands)),
+                SpdxAndExpression and => All(Children(and.Operands, and)),
                 SpdxOrExpression or => VisitOr(or, outer),
                 _ => throw new InvalidOperationException()
             };
-            return WithOperand(finding, syntax.SourceText, node.Span, node.Kind, token, budget);
+            try {
+                return WithOperand(finding, syntax.SourceText, node.Span, node.Kind, token, budget);
+            }
+            catch(EvidenceLimitException error)
+                when(finding.Decision is Deny or Invalid) {
+                error.CompletedFinding = finding with { Span = node.Span, Kind = node.Kind };
+                throw;
+            }
         }
         internal static ComplianceFinding WithOperand(ComplianceFinding finding, string source, SpdxSourceSpan span,
             SpdxExpressionKind kind, CancellationToken token, EvidenceBudget? budget = null) {
@@ -297,16 +320,50 @@ namespace Spdx.Compliance {
             return finding with { Operand = operand, Span = span, Kind = kind };
         }
         ComplianceFinding Group(SpdxGroupExpression group, SpdxOrExpression? outer) {
-            var inner = Visit(group.Inner, outer);
-            return new(inner.Decision, inner.Reason) { Children = [inner] };
+            try {
+                var inner = Visit(group.Inner, outer);
+                return new(inner.Decision, inner.Reason) { Children = [inner] };
+            }
+            catch(EvidenceLimitException error)
+                when(error.CompletedFinding is not null) {
+                var inner = error.CompletedFinding;
+                error.CompletedFinding = new(inner.Decision, inner.Reason) {
+                    Span = group.Span,
+                    Kind = group.Kind,
+                    Children = [inner]
+                };
+                throw;
+            }
         }
-        ImmutableArray<ComplianceFinding> Children(IReadOnlyList<SpdxExpressionNode> operands) {
+        ImmutableArray<ComplianceFinding> Children(IReadOnlyList<SpdxExpressionNode> operands, SpdxAndExpression? required = null) {
             token.ThrowIfCancellationRequested();
             budget?.TakeWork(operands.Count);
             var children = ImmutableArray.CreateBuilder<ComplianceFinding>(operands.Count);
-            foreach(var operand in operands)
-                children.Add(Visit(operand));
+            ComplianceFinding? mandatory = null;
+            try {
+                foreach(var operand in operands) {
+                    var child = Visit(operand);
+                    children.Add(child);
+                    if(required is not null && child.Decision is Deny or Invalid)
+                        mandatory = StrongerFailure(mandatory, child);
+                }
+            }
+            catch(EvidenceLimitException error) {
+                // A failed mandatory operand is established even if later operands were too expensive to visit.
+                // An unfinished disjunction may still have a viable route.
+                var known = StrongerFailure(mandatory, error.CompletedFinding);
+                error.CompletedFinding = required is not null && known is not null
+                    ? new(known.Decision, known.Decision == Deny ? AndDenied : AndInvalid) {
+                        Span = required.Span,
+                        Kind = required.Kind,
+                        Children = [known]
+                    } : null;
+                throw;
+            }
             return children.MoveToImmutable();
+        }
+        static ComplianceFinding? StrongerFailure(ComplianceFinding? previous, ComplianceFinding? current) {
+            return previous?.Decision == Deny ? previous : current?.Decision == Deny ? current : previous ?? current;
         }
         ComplianceFinding Pair(SpdxWithExpression pair) {
             var result = new ComplianceFinding(Review, PairUnlisted);
@@ -382,10 +439,12 @@ namespace Spdx.Compliance {
                 : allDenied ? new(Deny, OrAllDenied) : new(Review, OrUnresolved);
             return result with { Children = children };
         }
-        static ComplianceFinding SelectByText(ImmutableArray<ComplianceFinding> children, string selection) {
+        ComplianceFinding SelectByText(ImmutableArray<ComplianceFinding> children, string selection) {
             var result = new ComplianceFinding(Invalid, SelectionMismatch) { Selection = selection, Children = children };
             int? index = null;
             for(int i = 0; i < children.Length; i++) {
+                token.ThrowIfCancellationRequested();
+                budget?.TakeWork();
                 if(children[i].Operand != selection)
                     continue;
                 if(index is not null)

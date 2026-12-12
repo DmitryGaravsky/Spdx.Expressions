@@ -14,8 +14,8 @@ namespace Spdx.Compliance {
         internal bool ReplacesDecisions => Allow is not null || Deny is not null ||
             AllowExactPairs is not null || DenyExactPairs is not null;
     }
-    readonly record struct PolicyPresence(FrozenSet<string> Global, FrozenSet<string> Local) {
-        internal static PolicyPresence Empty => new(FrozenSet<string>.Empty, FrozenSet<string>.Empty);
+    readonly record struct PolicyPresence(FrozenDictionary<PolicyTerm, string> Global, FrozenDictionary<PolicyTerm, string> Local) {
+        internal static PolicyPresence Empty => new(FrozenDictionary<PolicyTerm, string>.Empty, FrozenDictionary<PolicyTerm, string>.Empty);
         internal bool IsEmpty => Global.Count == 0 && Local.Count == 0;
         internal IEnumerable<(ComplianceFinding Finding, string Term, bool OnOriginalLeft)> Find(TermRewrite rewrite,
             CancellationToken token, EvidenceBudget? budget = null, SpdxSourceSpan? span = null) {
@@ -28,7 +28,7 @@ namespace Spdx.Compliance {
                 if(!global && !Local.TryGetValue(key, out matched))
                     continue;
                 var finding = new ComplianceFinding(Deny, ProhibitedPresence);
-                if(global || rewrite.RuleTarget is not null || (rewrite.Original.Exception is not null && key == rewrite.Original.Text)) {
+                if(global || rewrite.RuleTarget is not null || (rewrite.Original.Exception is not null && key == rewrite.Original)) {
                     // A budgeted caller receives the established match before projecting optional alias evidence.
                     var alias = budget is null ? rewrite.Evidence() : null;
                     finding = finding with { TermAlias = alias, ProhibitedTerm = matched };
@@ -39,7 +39,7 @@ namespace Spdx.Compliance {
     }
     sealed record PolicyProfile(FrozenSet<PolicyTerm> Allowed, FrozenSet<PolicyTerm> Denied,
         FrozenSet<PolicyTerm> AllowedPairs, FrozenSet<PolicyTerm> DeniedPairs, ComplianceLicensePreferences Preferences,
-        FrozenSet<string> Prohibitions, NoticeRule? LegacyNotice, PolicyNotices Notices) {
+        FrozenDictionary<PolicyTerm, string> Prohibitions, NoticeRule? LegacyNotice, PolicyNotices Notices) {
         internal static FrozenDictionary<string, PolicyProfile> Read(PolicyInput policy, PolicyTerms terms,
             ComplianceLimits limits, JsonSerializerOptions json, CancellationToken token) {
             if(policy.Notice is not null && policy.Notices is not null)
@@ -47,7 +47,7 @@ namespace Spdx.Compliance {
             var baseline = new PolicyProfile(ReadTerms(policy.Allow, false, "allow", token),
                 ReadTerms(policy.Deny, false, "deny", token), ReadTerms(policy.AllowExactPairs, true, "allowExactPairs", token),
                 ReadTerms(policy.DenyExactPairs, true, "denyExactPairs", token), ReadPreferences(policy.PreferredLicenses, token),
-                FrozenSet<string>.Empty, ReadLegacyNotice(policy.Notice, token),
+                FrozenDictionary<PolicyTerm, string>.Empty, ReadLegacyNotice(policy.Notice, token),
                 PolicyNotices.Read(policy.Notices, terms, limits, "notices", token));
             var checks = new PolicyChecks(limits.MaxEffectivePolicyChecks, token);
             baseline.Validate("base policy", terms, checks, true, true);
@@ -151,16 +151,17 @@ namespace Spdx.Compliance {
             }
             return terms.ToFrozenSet();
         }
-        internal static FrozenSet<string> ReadPresence(string?[]? values, bool allowPair, string field, CancellationToken token) {
+        internal static FrozenDictionary<PolicyTerm, string> ReadPresence(string?[]? values, bool allowPair, string field, CancellationToken token) {
             if(values is not { Length: > 0 })
-                return FrozenSet<string>.Empty;
-            var terms = new HashSet<string>(StringComparer.Ordinal);
+                return FrozenDictionary<PolicyTerm, string>.Empty;
+            var terms = new Dictionary<PolicyTerm, string>();
             foreach(var value in values) {
                 var term = allowPair ? PolicyTerm.Read(value, field, token) : PolicyTerm.ReadKind(value, field, false, token);
-                if(!terms.Add(term.Text))
-                    throw CompliancePolicy.Invalid($"Duplicate presence rule for '{term.Text}' in {field}.");
+                string text = term.Text;
+                if(!terms.TryAdd(term, text))
+                    throw CompliancePolicy.Invalid($"Duplicate presence rule for '{text}' in {field}.");
             }
-            return terms.ToFrozenSet(StringComparer.Ordinal);
+            return terms.ToFrozenDictionary();
         }
         static NoticeRule? ReadLegacyNotice(NoticeRule? notice, CancellationToken token) {
             if(notice is null)

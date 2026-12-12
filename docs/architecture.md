@@ -45,8 +45,9 @@ Selected bytes/streams ──→ bounded acquisition and schema checks ───
 | Spdx.Expressions.Examples | Runnable public-API scenarios with documented output |
 | Spdx.Compliance | Distribution policy, structural conclusion comparison, decision trees, route availability, category and residual review queries, correction verification, actions and occurrence aggregation |
 | Spdx.Compliance/Evidence | Public evidence input, options, attributed assessments, typed causes, limits and result contracts |
+| Spdx.Compliance/CycloneDx | Document traversal, shared document evidence budgets, per-occurrence evidence projection and report integrity |
 | Spdx.Compliance.Tests | Policy, decision, evidence and per-occurrence regression tests |
-| Spdx.Compliance.Examples | Runnable policy, CycloneDX, flat review and evidence set examples used by the isolated package consumer |
+| Spdx.Compliance.Examples | Runnable policy, CycloneDX, flat review, evidence set and persistence examples used by the isolated package consumer |
 | eng | Verification driver, process watchdog and external package consumer |
 
 Expression types use the `Spdx.Expressions` namespace. Policy and component APIs
@@ -100,7 +101,7 @@ Spdx.Expressions APIs and keeps policy, CycloneDX and correction models out of t
 parser assembly.
 
 ```text
-CycloneDX 1.6 JSON ──→ component fields, eligible pair, presence and corrections
+CycloneDX 1.6 JSON ──→ bounded traversal ──→ component fields, eligible pair, presence and corrections
 Direct conclusion ───→ original declaration and designated conclusion
 Evidence set ────────→ bounded field assessments, optional pair and observations
 
@@ -110,6 +111,7 @@ Shared operations
 
 Decision and reporting
     CycloneDX ─────────→ component decision, correction evidence and scan coverage
+                     └─→ linked detailed evidence ──→ report integrity check
     Direct conclusion ─→ pair decision and replay evidence
     Evidence set ──────→ fixed inputs plus additional causes and request coverage
     Effective evaluations ──→ source-identified occurrences ──→ aggregation
@@ -129,9 +131,12 @@ The same distribution rules evaluate single expressions, original conclusion sou
 and component declarations. The conclusion and CycloneDX paths combine ordinary
 findings with evidence from presence, binding, comparison, coverage and correction
 checks. Their shared resolver selects the decisive fact, the source tree and the active
-route with its advice eligibility. CycloneDX determines pair roles from field shapes
-and acknowledgements independently of admission, and supplies collection and
-component findings in their original JSON Pointer coordinates.
+route with its advice eligibility. Selection binding checks available source coordinates
+and exact text before validating the batch against admitted syntax. Budget interruptions
+can leave binding or replay unavailable. CycloneDX determines pair roles from field shapes
+and acknowledgements independently of syntax admission when enough entries remain
+visible, and supplies collection and component findings in their original JSON
+Pointer coordinates.
 Generic evidence evaluation takes source roles, applicability and document scope
 from the caller. It preserves independent source results and uses its designated
 pair for comparison and source-bound OR replay. Additional applicable evidence
@@ -163,13 +168,21 @@ NuGet component data or a trusted subject supplied for a declared kind. Its
 evidence travels beside the distribution decision. The optional CycloneDX evidence
 projection preserves exact per-field JSON Pointers and coverage while sharing the
 field reader, expression evaluator, presence traversal and conclusion comparison.
-Equivalent computed facts share one `Causes` entry per pointer. Different
-spans, source pointers and policy evidence remain independent.
+Both CycloneDX paths share document-wide entry, decoded text, evaluation work
+and projected text ceilings. Detailed projection also spends work on retaining
+field results and comparing causes. Equivalent computed facts share one `Causes`
+entry per pointer. Different spans, source pointers and policy evidence remain
+independent. Document traversal issues and license evidence limits have separate
+diagnostics so aggregate count coverage remains distinct from license completion.
 In-memory projection metadata follows the published finding
 through evaluation copies and reconstruction. The standalone conclusion result
 uses the same effective evaluation for action projection and aggregation.
 Generic evidence sets project one occurrence with the full evidence result and
-any designated pair attached.
-Aggregation applies an occurrence filter and groups the existing outcomes and
-action projections by exact policy and profile. Projection and evaluation
-coverage remain visible even for an empty selection.
+any designated pair attached. Linked occurrence records detach their evidence
+when their key, evaluation values or finding instance changes. Each detailed
+CycloneDX evidence row carries its analysis identity and original report index.
+The detailed integrity check uses those links and the report's structure and
+coverage. Both CycloneDX aggregators validate the report before filtering.
+Aggregation groups the existing outcomes and action projections by exact policy
+and profile. Projection and evaluation coverage remain visible even for an
+empty selection.

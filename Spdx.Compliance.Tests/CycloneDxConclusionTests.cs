@@ -21,6 +21,37 @@ namespace Spdx.Compliance.Tests {
         const string FailedCorrection = """
             ,"properties":[{"name":"example.correction.id","value":"synthetic"}]
             """;
+        [TestCase("NOASSERTION", 1)]
+        [TestCase("NOASSERTION", 3)]
+        [TestCase("NONE", 1)]
+        [TestCase("NONE", 3)]
+        public void KnownNonExpressionCannotMakeAnObservationTheReplayTarget(string primary, int entryLimit) {
+            string extra = entryLimit == 1 ? "," + Expression(Declaration, "declared") : "";
+            string json = Document(Pair(Expression(primary, "concluded"), Declaration, extra));
+            var choice = new ConclusionSelection(Observed, new OrSelectionSet(Declaration, [new(0, 19, 0)]));
+            var report = Analyze(json, options: new() { ConclusionMode = CycloneDxConclusionMode.AcceptUniqueSelection },
+                limits: new() { MaxLicenseEvidenceEntries = entryLimit }, occurrenceOptions: _ => new() { Selection = choice });
+            Assert.That(report.IsComplete, Is.EqualTo(entryLimit > 1));
+            Assert.That(report.Evidence[0].Conclusion, Is.Null);
+            Assert.That(report.Evidence[0].EffectiveCause.Finding.Reason, Is.EqualTo(SelectionMismatch));
+        }
+        [Test]
+        public void MixedChoicesRetainTheActualDeclaredFindingWithoutInventingALimit() {
+            using(var document = Fixtures.Json(Document(Pair(Id("MIT"), Declaration)))) {
+                var choice = new ConclusionSelection(Observed, new OrSelectionSet(Declaration, [new(0, 19, 0)]));
+                var report = CycloneDxComplianceAnalyzer.AnalyzeDetailed(document, Policy(),
+                    options: new() { ConclusionMode = CycloneDxConclusionMode.AcceptUniqueSelection },
+                    contextForComponent: _ => new() { SelectedBranch = "MIT" },
+                    optionsForComponent: _ => new() { Selection = choice });
+                Assert.That(report.IsComplete, Is.True);
+                Assert.That(report.Report.EvidenceLimits, Is.Empty);
+                var cause = report.Evidence[0].EffectiveCause;
+                Assert.That(cause.Pointer, Is.EqualTo(Observed));
+                Assert.That(cause.Finding.Reason, Is.EqualTo(SelectionMismatch));
+                Assert.That(cause.Finding.Children.Single().Reason, Is.EqualTo(ChoiceRequired));
+                Assert.That(cause.Finding.Children.Single().Operand, Is.EqualTo(Declaration));
+            }
+        }
         [TestCase(1, "", false, "default", SourceConflict)]
         [TestCase(1, "", false, "strict", SourceConflict)]
         [TestCase(2, "", false, "strict", SourceConflict)]
@@ -952,7 +983,9 @@ namespace Spdx.Compliance.Tests {
             Assert.That(declaration.RawValue.GetRawText(), Is.EqualTo("\"\\u0020\\r\\n(MIT OR \\u004fFL-1.1)\""));
             var rawFile = report.Report.Findings.Single().ObservedLicenses[1].GetProperty("license").GetProperty("name");
             Assert.That(rawFile.GetString(), Is.EqualTo("\U0001F4C4.txt"));
-            Assert.That(evidence.Coverage, Is.EqualTo(new CycloneDxEvidenceCoverage(complete, complete ? null : filePointer)));
+            Assert.That(evidence.Coverage.IsComplete, Is.EqualTo(complete));
+            Assert.That(evidence.Coverage.FirstSkippedPointer, Is.EqualTo(complete ? null : filePointer));
+            Assert.That(evidence.Coverage.Limits, Has.Length.EqualTo(complete ? 0 : 1));
             Assert.That(report.IsComplete, Is.EqualTo(complete));
             if(!complete) {
                 Assert.That(evidence.Sources.Select(source => source.Pointer), Is.EqualTo(new[] { Primary, Observed }));

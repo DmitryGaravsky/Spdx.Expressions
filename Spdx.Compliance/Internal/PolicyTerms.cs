@@ -189,22 +189,24 @@ namespace Spdx.Compliance {
             string? effectiveText = Effective == target ? targetText : Effective?.ProjectText(budget, span);
             return new(originalText, Original.License, targetText, effectiveText, entry!.IsDeprecated);
         }
-        internal IEnumerable<(string Term, bool OnOriginalLeft)> PresenceTerms() {
+        internal IEnumerable<(PolicyTerm Term, bool OnOriginalLeft)> PresenceTerms() {
             // Keep the original base and plus order used by schema 1. Deduplicate after adding the mapped forms.
-            yield return (Original.BaseId, true);
-            if(Original.BaseId != Original.License)
-                yield return (Original.License, true);
+            string originalBaseId = Original.BaseId;
+            yield return (new(originalBaseId), true);
+            if(originalBaseId != Original.License)
+                yield return (Original.Left, true);
             if(Original.Exception is not null)
-                yield return (Original.Text, false);
+                yield return (Original, false);
             if(RuleTarget is not { } mapped)
                 yield break;
             var target = Effective ?? mapped;
-            if(target.BaseId != Original.BaseId && target.BaseId != Original.License)
-                yield return (target.BaseId, false);
-            if(target.BaseId != target.License && target.License != Original.License)
-                yield return (target.License, false);
-            if(target.Exception is not null && target.Text != Original.Text)
-                yield return (target.Text, false);
+            string targetBaseId = target.BaseId;
+            if(targetBaseId != originalBaseId && targetBaseId != Original.License)
+                yield return (new(targetBaseId), false);
+            if(targetBaseId != target.License && target.License != Original.License)
+                yield return (target.Left, false);
+            if(target.Exception is not null && target != Original)
+                yield return (target, false);
         }
     }
 }

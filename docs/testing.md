@@ -331,7 +331,7 @@ fixtures and data available in the source checkout.
 ```powershell
 ./eng/test-release.ps1
 ./eng/prepare-release.ps1 -Tag v1.2.0
-./eng/prepare-release.ps1 -Tag compliance-v0.4.0
+./eng/prepare-release.ps1 -Tag compliance-v0.5.0
 ```
 
 The standalone script tests stable/prerelease tags, malformed versions, package
@@ -377,6 +377,35 @@ Generated output paths in these instructions describe files created by a local r
 they are not links to files shipped in the repository.
 
 ## Release verification
+
+### Spdx.Compliance 0.5.0
+
+On 12 December 2026 the local Windows candidate passed `eng/verify.ps1` with
+SDK 10.0.405. Debug and Release each passed 1,025 Compliance and 896 Expressions
+tests. The pipeline verified formatting, documentation, release scripts and
+the packaged examples, including `--persistence`. The isolated Compliance
+consumer restored Spdx.Expressions 1.2.0 and NuGet.Versioning 8.0.0 from a
+local feed. The persistent PATH registry values and value kinds were unchanged.
+
+SDK API compatibility checks against 0.4.0 passed with parameter name checks
+enabled. A consumer compiled against 0.4.0 produced identical output in all
+five example modes with the candidate DLL. A separate comparison of 1,734
+CycloneDX cases with sufficient budgets matched the earlier decisions, action
+summaries, source evaluations and ordered causes. See the [JSON contract](compliance.md#export-results-and-persist-a-choice)
+for the intentional change to deserialization.
+
+The local load check exercised 13 document shapes in four analysis modes at
+half, default and double evidence budgets. The defaults covered the 10,000
+component cases, including 40,000 short license entries. In the case with 600
+deeply grouped expressions the projection limit stopped evaluation at component
+index 270 in each mode. All 600 occurrences remained in the reports. A separate
+sweep exercised 91,902 combinations of document fields, modes and limited budgets.
+These results describe the tested inputs. Work units can change across releases.
+
+For distribution status and artifact checksums see
+[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.5.0) and the
+[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.5.0).
+See [hosted CI](ci.md) for platform results by commit and tag.
 
 ### Spdx.Compliance 0.4.0
 

@@ -7,16 +7,16 @@ catalogue lookup and reference resolution, and `NuGet.Versioning` for correction
 selectors. All operations work offline. Applications acquire policies, definitions,
 inventories, correction catalogs and SBOMs at their own I/O boundary.
 
-Install Spdx.Compliance 0.4.0 in your .NET 10 project.
+Install Spdx.Compliance 0.5.0 in your .NET 10 project.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.4.0 --source https://api.nuget.org/v3/index.json
+dotnet add package Spdx.Compliance --version 0.5.0 --source https://api.nuget.org/v3/index.json
 ```
 
 For distribution status and artifact checksums, see
-[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.4.0) and the
-[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.4.0).
-See [Testing](testing.md#spdxcompliance-040) for dated local verification.
+[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.5.0) and the
+[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.5.0).
+See [Testing](testing.md) for local verification.
 
 ## Operations
 
@@ -36,7 +36,7 @@ See [Testing](testing.md#spdxcompliance-040) for dated local verification.
 | `CycloneDxComplianceAnalyzer.Analyze(document, policy, context, limits, contextForComponent, cancellationToken)` | Immutable per-occurrence findings with JSON Pointer, role, component name/version/type, bom-ref, PURL, raw declaration and observations, evaluation and optional correction check. |
 | `CycloneDxComplianceAnalyzer.AnalyzeDetailed(document, policy, options, context, limits, contextForComponent, optionsForComponent, cancellationToken)` | The report and aligned per-occurrence evidence with original field pointers, comparisons, causes, coverage and action coordinates. |
 | `ComplianceAggregator.Aggregate(occurrences, include, sourceIsComplete, cancellationToken)` | Filtered source-identified evaluations with coverage, policy and outcome groups, and current and contingent actions. |
-| `ComplianceAggregator.AggregateCycloneDx(report, include, cancellationToken)` or `AggregateDetailedCycloneDx` | The same summary over CycloneDX occurrences, retaining their JSON Pointers, roles and document issues. The detailed operation also retains per-field evidence. |
+| `ComplianceAggregator.AggregateCycloneDx(report, include, cancellationToken)` or `AggregateDetailedCycloneDx` | The same summary over validated CycloneDX reports, retaining occurrence pointers, roles and document diagnostics. The detailed operation also retains per-field evidence. |
 
 Stream operations start at their current position, accept non-seekable streams and leave
 them open. JSON inputs are UTF-8 with an optional BOM. The BOM is included in the hash.
@@ -48,17 +48,15 @@ propagate. Synchronous blocking reads are cancellable between read calls.
 The default limits are 16 MiB per stream, 64 JSON levels and 10,000 component occurrences.
 Structural diagnostics have the same count ceiling plus one truncation marker. The
 policy can set an expression limit up to 65,536 UTF-16 code units, alongside the native
-parser's token, node and nesting limits. A limit prevents a complete evaluation.
+parser's identifier length, token, node and nesting limits. See
+[CycloneDX limits and coverage](#cyclonedx-limits-and-coverage) for report-wide budgets.
 An `IsComplete` report indicates that the supported projection was evaluated. It can
-contain `Invalid`, `Deny`, `Review`, `Unknown` and `Conditional` findings and does not
-constitute a release approval.
+contain `Invalid`, `Deny`, `Review`, `Unknown` and `Conditional` findings.
 
 `ComplianceEvaluation.RegistryIdentity` is available on ordinary, parsed and component
 evaluations even without a conclusion comparison. It identifies the embedded SPDX
 licenses and exceptions by version and SHA-256. `CompareConclusion` separately records
-the registry supplied by the caller in `ConclusionComparison.Registry`. When exporting
-ordinary results, project `RegistryIdentity` explicitly. The existing evaluation JSON
-projection keeps its fields.
+the registry supplied by the caller in `ConclusionComparison.Registry`.
 
 `EvaluateParsed` applies the configured profile's evaluation rules, including reference
 resolution, presence checks and selections, without reparsing the source. It checks full
@@ -449,18 +447,50 @@ inside correction wrappers. `Evaluation.ActionSourceKey` and the detailed
 Spans are offsets in decoded UTF-16 strings. The raw `Declaration` always
 contains the primary licenses property.
 
-The combined and detailed paths budget up to 40,000 license array entries and
-2 Mi UTF-16 code units of license text per document by default. Change these ceilings
-with `MaxLicenseEvidenceEntries` and `MaxLicenseEvidenceCharacters`. A source
-that exceeds the remaining text budget is skipped, so shorter later fields
-can still be visited. An exhausted entry budget stops visiting remaining array
-entries. Check `Coverage` for local completion and the first cumulatively
-skipped pointer. Native parser limits appear on each attempted source. The raw
-arrays retain skipped values. A completed scan can contain malformed or ambiguous
-evidence. A document can remain incomplete due to structure or component limits
-even when its retained occurrences were fully evaluated.
-An incomplete occurrence cannot verify a conclusion or offer effective actions.
-For document-wide decisions also inspect `CycloneDxDetailedReport.IsComplete`.
+### CycloneDX limits and coverage
+
+Both `Analyze` and `AnalyzeDetailed` share four positive, inclusive
+`ComplianceLimits` ceilings across a document. The counters carry across the
+metadata subject, product components and tools. Each occurrence consumes its
+own share, even when its license or package identity repeats.
+
+| Property | Default | Charged units | Effect on exhaustion |
+| --- | ---: | --- | --- |
+| `MaxLicenseEvidenceEntries` | 40,000 | Entries visited in primary and observed license arrays, including malformed entries. | Stop assessing further license array entries. Keep traversing components within the document limits. |
+| `MaxLicenseEvidenceCharacters` | 2,097,152 | Decoded UTF-16 code units of license expressions, IDs and names. | Skip the field that does not fit. Its length leaves the remaining allowance available to shorter fields. |
+| `MaxLicenseEvidenceWork` | 1,048,576 | License processing work including rule and reference checks, comparison, replay, correction checks and retaining detailed evidence. | Stop further license evidence work and report later components with incomplete evaluations. |
+| `MaxLicenseEvidenceProjectedCharacters` | 16,777,216 | UTF-16 code units materialized in operand and related text, including text used for legacy comparison and display. | Stop creating new license projections. Retain available facts and allow presence checks on admitted syntax within the remaining work budget. Report later components with incomplete evaluations. |
+
+These are per-analysis budgets. Work units can change with the implementation.
+Detailed output can consume more work than the ordinary report. Stream bytes,
+JSON depth and component and structural issue counts have separate ceilings.
+The component callbacks still run for retained occurrences. Callers control
+their callback work, input acquisition and concurrency.
+
+`ComponentCompliance.Declaration` and `ObservedLicenses` retain the original
+values after budget stops, including skipped entries. Detailed `Sources`
+includes fields whose independent results were retained. Read the raw collections
+to inspect skipped values. Earlier completed occurrences keep their outcomes.
+Within an affected occurrence, established denials and invalidity can remain
+decisive. Exhausted evidence work leaves the occurrence incomplete and suppresses
+effective advice. A completed scan can still contain invalid or ambiguous
+evidence. Read local coverage and overall report completeness before using a decision.
+
+| Diagnostic | Where to read it |
+| --- | --- |
+| Document acquisition, structure or traversal issue | `CycloneDxReport.Issues` and `CycloneDxAggregate.Issues`. Each issue has `Code`, `Pointer` and `Message`. The empty pointer denotes the document. For byte, depth and finding limits, read `Limit` and `ObservedLowerBound`. |
+| Cumulative license evidence limit | `CycloneDxReport.EvidenceLimits`, `CycloneDxAggregate.EvidenceLimits` and the affected detailed occurrence's `Coverage.Limits`. Each `CycloneDxEvidenceLimit` has the originating `ComponentPointer`, the most precise available `Pointer` and a typed `Limit`. |
+| Native parser or local field limit | The attempted field's finding and detailed causes when available. Inspect native diagnostics for typed parser limits and their decoded-text spans. The policy's `maxExpressionCharacters` also bounds `license.name` before name lookup. An overlong name produces a local `LimitExceeded` and can set `FirstSkippedPointer`. |
+
+The cumulative limit records its `Kind`, configured `Limit`,
+`ObservedLowerBound` and a field-local UTF-16 `Span` when available.
+Entry, work and projection exhaustion each report the first relevant document
+location. Character exhaustion reports the first affected field in each occurrence.
+Later affected occurrences can share the original exhaustion diagnostic. Their
+`FirstSkippedPointer` identifies where the stop affected them locally.
+A native limit can leave coverage incomplete without a cumulative diagnostic.
+Document issues can make the aggregate total unknown even if reported occurrences
+are complete. License evidence limits can leave the total known.
 
 ### Recording OR choices
 
@@ -483,9 +513,13 @@ be selected in the same batch as its ancestor. The evaluator validates top-down
 regardless of the order of the entries. A batch with no entries and matching text
 leaves every OR open. A set accepts at most 8,192 entries.
 
-Duplicate spans, non-OR spans, out-of-range indices, changed source text, mixed
-selection modes and selections under open or unselected ancestors yield
-`Invalid / SelectionMismatch`. A rejected batch applies none of its entries.
+When the required source and syntax are available, duplicate spans, non-OR spans,
+out-of-range indices, changed source text, mixed selection modes and selections
+under open or unselected ancestors yield `Invalid / SelectionMismatch`. A rejected
+batch applies none of its entries. If a budget prevents checking an otherwise
+possible binding, the result stays incomplete with `Unknown / LimitExceeded`.
+A mismatch established before the stop can still be reported. See
+[input and selection boundaries](compliance-decisions.md#input-and-selection-boundaries).
 `SelectedBranch` on its own retains its legacy meaning. It accepts an exact,
 case-sensitive source slice that identifies one direct alternative of the outer
 OR, optionally enclosed by whole-expression parentheses. A repeated matching
@@ -851,8 +885,15 @@ evidence set, including individual assessments, causes and coverage.
 `Conclusion` retains the complete pair from a standalone conclusion or the
 designated pair within an evidence set, when available. The aggregate key
 identifies the sample and the individual source keys locate its findings.
-Copying an occurrence retains its linked results while its key and evaluation
-match the original inputs.
+An occurrence copy retains its linked `Component`, `Evidence`, `Conclusion`
+and `EvidenceEvaluation` when its source key matches ordinally and its effective
+evaluation is value-equal with the same `Finding` instance. Reconstructing the
+evaluation around that original finding is compatible. Changing the key,
+evaluation values or finding instance detaches all four links on the copy.
+Restoring the original values on a later copy leaves the links detached.
+Occurrence equality and hashing include the attached evidence and the identity
+of its finding. A detached occurrence compares like an ordinary occurrence
+constructed from the same key and evaluation.
 
 For a CycloneDX report, the adapter uses each component's JSON Pointer
 and exposes its structural role. A filter may select both roles and specific
@@ -866,13 +907,34 @@ var aggregate = ComplianceAggregator.AggregateDetailedCycloneDx(report, occurren
     occurrence.Pointer != "/components/2");
 ```
 
+Both CycloneDX aggregators check the entire report before invoking `include`,
+so even an excluded row must pass the checks. The ordinary aggregator accepts
+caller-constructed reports with initialized collections, unique nonblank
+occurrence pointers, recognized roles, matching policy identities and counts,
+and consistent coverage and diagnostics. The detailed aggregator also requires
+the report and its evidence rows from the same detailed analysis, in their
+original order. Copies can retain their links when their inputs remain
+compatible. Replacing rows, reordering them, removing findings, or editing
+linked evidence or report coverage invalidates a detailed copy. Restoring those
+values later leaves the copy detached. The analysis identity also participates
+in record equality for linked detailed results, so independent nonempty
+analyses have distinct identities even for the same document. An inconsistent
+report raises `ArgumentException`.
+
+Call `report.HasMatchingEvidence(cancellationToken)` on a
+`CycloneDxDetailedReport` to check the in-memory associations and coordinates
+without re-evaluating the document. An incomplete analysis can still have
+matching evidence. Detailed `IsComplete` requires matching evidence and
+completed report and occurrence coverage. Pass a filter to select a subset
+without changing the original report.
+
 `Included` and `Excluded` reconcile to the available occurrences. Equal PURLs
 are counted at each occurrence. Set `sourceIsComplete` to false if a general
 input sequence represents a partially enumerated source. For CycloneDX,
 document projection issues leave `TotalOccurrenceCount` unknown. An evaluation
 or evidence budget can make `IsComplete` false while the total remains known.
-Excluding an occurrence leaves its incomplete work and the source report's
-document issues visible.
+Excluding an occurrence leaves its incomplete work, document issues and
+evidence limit diagnostics visible.
 
 Within each exact policy and requested/effective profile group, outcome buckets
 combine decision, reason, completeness and role. Action buckets combine kind
@@ -881,6 +943,64 @@ choices. Every action retains its occurrence, original finding and applicable
 branch conditions. A shared notice counts once per occurrence and retains all
 paths in its `NoticeSources`. The detailed adapter also retains the original
 field pointer for actions. Coverage, decisions and action counts are independent.
+
+## Export results and persist a choice
+
+Use `System.Text.Json` to export results for inspection and reporting. To
+reproduce an assessment, keep the original inputs and run the evaluator again.
+Keep the exact policy and catalogue identities, the input or its reproducible
+source, profile, reference scope and definitions, delivery and correction
+evidence, options, limits, and any recorded selection that affected the assessment.
+The exported decision and any hypothetical replay are reporting data.
+
+The following runtime types implement `IJsonOnDeserialized` and throw
+`NotSupportedException` when `System.Text.Json` deserializes them. This also
+prevents round-tripping result graphs containing these types.
+
+- `ComplianceFinding`, `ComplianceEvaluation` and `ComplianceActionSummary`
+- `ComplianceEvaluationOccurrence` and `ComplianceAggregate`
+- `CycloneDxReport`, `CycloneDxDetailedReport` and `CycloneDxAggregate`
+
+Public result constructors, positional record members and deconstruction
+remain available. The existing JSON member names are retained. The four raw
+CycloneDX properties `ComponentCompliance.Declaration`,
+`ComponentCompliance.ObservedLicenses`, `CycloneDxLicenseSource.RawValue` and
+`CycloneDxLicenseSource.RawEntry` use `JsonIgnoreCondition.WhenWritingDefault`
+to omit `Undefined` values during serialization.
+An explicit JSON `null` still writes a null property. This omission is scoped to
+those properties. Use explicit DTO fields for zero-based positions and indexes
+so zero remains distinguishable from a missing value.
+
+The typed CycloneDX additions use `JsonIgnore` to preserve the existing
+reporting projection. Export `CycloneDxIssue.Limit` and `ObservedLowerBound`,
+`EvidenceLimits` from the report or aggregate, and `Coverage.Limits` explicitly
+when needed. Also project the evaluation's `RegistryIdentity`, source and action
+coordinates, action suppression state, and native diagnostic `Limit` for a
+report that needs those values. Use `GetActionSummary()` for the current and
+contingent actions.
+
+Run the [persistence example](../Spdx.Compliance.Examples/PersistenceExample.cs)
+from the repository root with the .NET 10 SDK.
+
+```powershell
+dotnet run --project Spdx.Compliance.Examples -c Release -- --persistence
+```
+
+The example defines its own versioned JSON formats for a selection request and
+an audit report. Save the occurrence's exact source key, its entire decoded
+source text and every OR span's `start`, `length` and zero-based
+`operandIndex`. Preserve the distinction between an explicit empty batch and
+the absence of a request. Validate the format and version, enforce byte, depth
+and entry ceilings, and reject missing, duplicate, unknown or invalid fields.
+Keep zeros explicit. Import constructs a new `OrSelectionSet` and
+`ConclusionSelection`. The current scan supplies the actual declaration and
+policy independently. The evaluator determines whether the saved request still
+binds and whether it can be accepted under that evidence.
+
+The example exports an open evaluation, a verified replay of index zero,
+a rejected request after the source changes, and an incomplete replay check
+under a smaller input budget. The report includes provenance, coverage, the
+comparison relationship, effective action coordinates and diagnostic details.
 
 ## Run the example
 

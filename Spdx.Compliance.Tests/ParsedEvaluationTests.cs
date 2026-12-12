@@ -92,11 +92,25 @@ namespace Spdx.Compliance.Tests {
             AssertLimit(string.Join(" OR ", Enumerable.Repeat("M", 8_192)), policy, SpdxParseLimitKind.Nodes, 8_192, 8_193);
         }
         [Test]
-        public void PreservesRejectedSelectionAndLimitEvidenceWithoutGuidance() {
+        public void MatchingSelectionRemainsUnavailableWhenAdmissionExceedsLimit() {
             const string text = "MIT OR Apache-2.0";
             var context = new ComplianceContext { OrSelections = new(text, []) };
             var policy = Fixtures.Policy("""{"schemaVersion":1,"id":"short","maxExpressionCharacters":3}""");
             var result = ComplianceEngine.EvaluateParsed(Parse(text), policy, context);
+            Assert.That(result.Finding.Decision, Is.EqualTo(Unknown));
+            Assert.That(result.Finding.Reason, Is.EqualTo(LimitExceeded));
+            Assert.That(result.Finding.Diagnostics.Single().Limit!.Kind, Is.EqualTo(SpdxParseLimitKind.InputLength));
+            Assert.That(result.IsComplete, Is.False);
+            Assert.That(result.GetActionSummary().CurrentActions, Is.Empty);
+            Assert.That(JsonSerializer.Serialize(result), Is.EqualTo(JsonSerializer.Serialize(ComplianceEngine.Evaluate(text, policy, context))));
+        }
+        [Test]
+        public void StaleSelectionPreservesRejectionAndLimitEvidence() {
+            const string text = "MIT OR Apache-2.0";
+            var context = new ComplianceContext { OrSelections = new("MIT OR Apache-2.1", []) };
+            var policy = Fixtures.Policy("""{"schemaVersion":1,"id":"short","maxExpressionCharacters":3}""");
+            var result = ComplianceEngine.EvaluateParsed(Parse(text), policy, context);
+            Assert.That(result.Finding.Decision, Is.EqualTo(Invalid));
             Assert.That(result.Finding.Reason, Is.EqualTo(SelectionMismatch));
             var failure = result.Finding.Children.Single();
             Assert.That(failure.Reason, Is.EqualTo(LimitExceeded));

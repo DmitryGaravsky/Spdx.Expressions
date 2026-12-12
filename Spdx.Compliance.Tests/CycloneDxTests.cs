@@ -106,7 +106,11 @@ namespace Spdx.Compliance.Tests {
                 Assert.That(report.ToolCount, Is.Zero);
                 Assert.That(report.Issues[0].Code, Is.EqualTo(CycloneDxIssueCode.InvalidStructure));
                 Assert.That(report.Issues[0].Pointer, Is.EqualTo("/components/1"));
+                Assert.That(report.Issues[0].Limit, Is.Null);
+                Assert.That(report.Issues[0].ObservedLowerBound, Is.Null);
                 Assert.That(report.Issues[1].Code, Is.EqualTo(CycloneDxIssueCode.FindingLimit));
+                Assert.That(report.Issues[1].Limit, Is.EqualTo(2));
+                Assert.That(report.Issues[1].ObservedLowerBound, Is.EqualTo(3));
             }
             using(var stream = Fixtures.Json("""{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{}]}""")) {
                 var limits = new ComplianceLimits { MaxInputBytes = (int)stream.Length, MaxJsonDepth = 3, MaxFindings = 1 };
@@ -117,7 +121,30 @@ namespace Spdx.Compliance.Tests {
                 var bytes = CycloneDxComplianceAnalyzer.Analyze(stream, policy, limits: new() { MaxInputBytes = (int)stream.Length - 1 });
                 Assert.That(atLimit.IsComplete, Is.True);
                 Assert.That(depth.Issues[0].Code, Is.EqualTo(CycloneDxIssueCode.DepthLimit));
+                Assert.That(depth.Issues[0].Limit, Is.EqualTo(2));
+                Assert.That(depth.Issues[0].ObservedLowerBound, Is.EqualTo(3));
                 Assert.That(bytes.Issues[0].Code, Is.EqualTo(CycloneDxIssueCode.InputLimit));
+                Assert.That(bytes.Issues[0].Limit, Is.EqualTo(stream.Length - 1));
+                Assert.That(bytes.Issues[0].ObservedLowerBound, Is.EqualTo(stream.Length));
+                Assert.That(stream.Position, Is.EqualTo(stream.Length));
+                Assert.That(stream.CanRead, Is.True);
+            }
+        }
+        [Test]
+        public void StructuralIssueOverflowMeasuresIssuesIndependentlyOfComponentCount() {
+            using(var stream = Fixtures.Json("""{"bomFormat":"CycloneDX","specVersion":"1.6","components":[42,null,{}]}""")) {
+                var report = CycloneDxComplianceAnalyzer.AnalyzeDetailed(stream, Fixtures.Policy(), limits: new() { MaxFindings = 1 });
+                Assert.That(report.Report.Findings, Is.Empty);
+                Assert.That(report.Report.Issues.Length, Is.EqualTo(2));
+                var issue = report.Report.Issues[1];
+                Assert.That(issue.Code, Is.EqualTo(CycloneDxIssueCode.FindingLimit));
+                Assert.That(issue.Pointer, Is.EqualTo("/components/1"));
+                Assert.That(issue.Limit, Is.EqualTo(1));
+                Assert.That(issue.ObservedLowerBound, Is.EqualTo(2));
+                var aggregate = ComplianceAggregator.AggregateDetailedCycloneDx(report);
+                Assert.That(aggregate.Issues[1], Is.SameAs(issue));
+                Assert.That(aggregate.Summary.TotalOccurrenceCount, Is.Null);
+                Assert.That(aggregate.Summary.IsComplete, Is.False);
             }
         }
         [Test]
@@ -137,6 +164,8 @@ namespace Spdx.Compliance.Tests {
                 var report = CycloneDxComplianceAnalyzer.Analyze(stream, Fixtures.Policy());
                 Assert.That(report.IsComplete, Is.False);
                 Assert.That(report.Issues[0].Code, Is.EqualTo(expected));
+                Assert.That(report.Issues[0].Limit, Is.Null);
+                Assert.That(report.Issues[0].ObservedLowerBound, Is.Null);
             }
         }
         [Test]

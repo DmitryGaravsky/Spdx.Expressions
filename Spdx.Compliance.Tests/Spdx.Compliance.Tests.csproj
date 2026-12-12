@@ -2,5 +2,6 @@
   <Import Project="../eng/Tests.props" />
   <ItemGroup>
     <ProjectReference Include="../Spdx.Compliance/Spdx.Compliance.csproj" />
+    <Compile Include="../Spdx.Compliance.Examples/PersistenceExample.cs" Link="Examples/PersistenceExample.cs" />
   </ItemGroup>
 </Project>
