@@ -29,8 +29,11 @@ select a new evidence directory; an existing directory is rejected.
 
 The default pipeline also runs the Spdx.Compliance NUnit suite in Debug and Release,
 packs Compliance at its own version, and builds and executes the [example](compliance.md)
-in a fresh PackageReference consumer. It executes the text, JSON, flat review and
-[evidence set](compliance.md#run-the-evidence-set-example) modes.
+in a fresh PackageReference consumer. It executes the text, JSON, flat review,
+persistence, [evidence set](compliance.md#run-the-evidence-set-example) and
+[named license](compliance.md#inspect-named-license-rules) modes.
+The named license check compares the ordered groups, lookup results and
+rejections from an application with a stricter case-insensitive index.
 The JSON check covers verified, prohibited, ambiguous and incomplete results. The
 flat review example checks ordered groups and source spans, local pruning, native
 finding identity, a typed alias conflict, a syntax diagnostic and an exhausted
@@ -331,7 +334,7 @@ fixtures and data available in the source checkout.
 ```powershell
 ./eng/test-release.ps1
 ./eng/prepare-release.ps1 -Tag v1.2.0
-./eng/prepare-release.ps1 -Tag compliance-v0.5.0
+./eng/prepare-release.ps1 -Tag compliance-v0.6.0
 ```
 
 The standalone script tests stable/prerelease tags, malformed versions, package
@@ -377,6 +380,19 @@ Generated output paths in these instructions describe files created by a local r
 they are not links to files shipped in the repository.
 
 ## Release verification
+
+### Spdx.Compliance 0.6.0
+
+Check the ordered groups from `GetNamedLicenseRules()` against policies in both
+schemas. Include missing, null and empty arrays, decoded spellings, multiple
+groups with the same target, owners, invalid inputs and policy term aliases.
+Compare the default policy JSON and CycloneDX decisions with 0.5.0. Run the
+previous consumer binary with the new assembly and rebuild the consumer
+against the package. Check both runs against the original outputs.
+
+The pipeline runs `--named-licenses` from the checkout. The package smoke test
+also compiles the example against the nupkg and checks the full output,
+including stricter application-level rejections.
 
 ### Spdx.Compliance 0.5.0
 

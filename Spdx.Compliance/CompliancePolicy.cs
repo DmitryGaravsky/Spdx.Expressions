@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -57,6 +58,11 @@ namespace Spdx.Compliance {
         public ComplianceLicensePreferences PreferredLicenses { get; }
         /// <summary>Gets whether CycloneDX defaults to accepting eligible unique conclusions and checking all license evidence for presence bans.</summary>
         public bool VerifyConclusions { get; }
+        /// <summary>Returns the validated named license groups in their original policy order.</summary>
+        /// <remarks>Repeated calls return the same immutable snapshot. An omitted or empty list yields an empty array.</remarks>
+        public ImmutableArray<ComplianceNamedLicenseRule> GetNamedLicenseRules() {
+            return Rules.NamedLicenseRules;
+        }
         internal PolicyRules Rules { get; }
         internal CorrectionProperties? Markers { get; }
         internal FrozenDictionary<string, CorrectionProperties> MarkersByKind { get; }
@@ -227,25 +233,29 @@ namespace Spdx.Compliance {
     sealed record PendingCorrection(string Package, string License, string Id);
     sealed class PolicyRules {
         readonly FrozenSet<(string Document, string Id, string Sha256)> approvals;
+        readonly FrozenDictionary<string, int> nameRuleIndexes;
         internal PolicyRules(PolicyInput policy, CorrectionProperties? markers, ComplianceLimits limits,
             JsonSerializerOptions json, CancellationToken token) {
             Terms = new(policy, limits.MaxCategoryMemberships, token);
             Profiles = PolicyProfile.Read(policy, Terms, limits, json, token);
             GlobalProhibitions = PolicyProfile.ReadPresence(policy.GlobalProhibitions, true, "globalProhibitions", token);
             approvals = ReadApprovals(policy.ReferenceApprovals, token);
-            Names = ReadNames(policy.NamedLicenses, token);
+            (NamedLicenseRules, nameRuleIndexes) = ReadNames(policy.NamedLicenses, token);
             Pending = ReadPending(policy.PendingCorrections, markers, token);
         }
         internal PolicyTerms Terms { get; }
         internal FrozenDictionary<string, PolicyProfile> Profiles { get; }
         internal FrozenDictionary<PolicyTerm, string> GlobalProhibitions { get; }
-        internal FrozenDictionary<string, NamedRule> Names { get; }
+        internal ImmutableArray<ComplianceNamedLicenseRule> NamedLicenseRules { get; }
         internal FrozenDictionary<(string Package, string License, string Id), PendingCorrection> Pending { get; }
         internal PolicyProfile? GetProfile(string? name) {
             return name is null ? null : Profiles.GetValueOrDefault(name);
         }
         internal bool Approves(string document, string id, string digest) {
             return approvals.Contains((document, id, digest));
+        }
+        internal ComplianceNamedLicenseRule? FindNamedLicenseRule(string name) {
+            return nameRuleIndexes.TryGetValue(name, out int index) ? NamedLicenseRules[index] : null;
         }
         static FrozenSet<(string, string, string)> ReadApprovals(ReferenceApproval?[]? input, CancellationToken token) {
             var approvals = new HashSet<(string, string, string)>();
@@ -261,23 +271,30 @@ namespace Spdx.Compliance {
             }
             return approvals.ToFrozenSet();
         }
-        static FrozenDictionary<string, NamedRule> ReadNames(NamedRule?[]? input, CancellationToken token) {
-            var names = new Dictionary<string, NamedRule>(StringComparer.Ordinal);
-            foreach(var rule in input ?? []) {
+        static (ImmutableArray<ComplianceNamedLicenseRule> Rules, FrozenDictionary<string, int> Indexes) ReadNames(
+            NamedRule?[]? input, CancellationToken token) {
+            if(input is not { Length: > 0 })
+                return (ImmutableArray<ComplianceNamedLicenseRule>.Empty, FrozenDictionary<string, int>.Empty);
+            var rules = ImmutableArray.CreateBuilder<ComplianceNamedLicenseRule>(input.Length);
+            var indexes = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach(var rule in input) {
                 token.ThrowIfCancellationRequested();
                 if(rule?.Names is not { Length: > 0 } || (rule.Owner is not null && rule.License is not null))
                     throw CompliancePolicy.Invalid("Each namedLicenses rule requires names and at most one of owner or license.");
                 string? owner = rule.Owner is null ? null : CompliancePolicy.RequiredText(rule.Owner, "namedLicenses.owner");
                 string? license = rule.License is null ? null : License(rule.License, "namedLicenses.license", token);
-                var normalized = rule with { Owner = owner, License = license };
+                int index = rules.Count;
+                var spellings = ImmutableArray.CreateBuilder<string>(rule.Names.Length);
                 foreach(string? item in rule.Names) {
                     token.ThrowIfCancellationRequested();
                     string name = CompliancePolicy.RequiredText(item, "namedLicenses.names");
-                    if(!names.TryAdd(name, normalized))
+                    if(!indexes.TryAdd(name, index))
                         throw CompliancePolicy.Invalid($"Duplicate named license alias '{name}'.");
+                    spellings.Add(name);
                 }
+                rules.Add(new(spellings.MoveToImmutable(), rule.License, license, owner));
             }
-            return names.ToFrozenDictionary(StringComparer.Ordinal);
+            return (rules.MoveToImmutable(), indexes.ToFrozenDictionary(StringComparer.Ordinal));
         }
         static FrozenDictionary<(string, string, string), PendingCorrection> ReadPending(
             PendingCorrection?[]? input, CorrectionProperties? markers, CancellationToken token) {

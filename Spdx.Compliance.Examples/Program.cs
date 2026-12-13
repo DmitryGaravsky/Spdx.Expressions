@@ -18,6 +18,8 @@ namespace Spdx.Compliance.Examples {
                 return EvidenceSetExample.Run();
             if(args is ["--review"])
                 return ReviewExample.Run();
+            if(args is ["--named-licenses"])
+                return NamedLicenseExample.Run();
             if(args.Length != 0)
                 return 1;
             using(var catalog = new MemoryStream("""

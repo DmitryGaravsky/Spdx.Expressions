@@ -381,7 +381,7 @@ namespace Spdx.Compliance {
                     }
                 }
                 else if(source.Term is { Kind: TermKind.Name, Text: { } name } && !source.Unavailable &&
-                    policy.Rules.Names.TryGetValue(name, out var rule) && rule.License is { } target && !IsFileReference(name)) {
+                    policy.Rules.FindNamedLicenseRule(name)?.License is { } target && !IsFileReference(name)) {
                     var rewrite = policy.Rules.Terms.Rewrite(new(target));
                     foreach(var (match, key, _) in prohibited.Find(rewrite, token, budget.Work)) {
                         var finding = match with { Operand = name, AliasTarget = target };
@@ -469,7 +469,7 @@ namespace Spdx.Compliance {
                 var result = firstConflict ?? malformed ?? repeated;
                 return result is null ? null : result with { Finding = result.Finding with { ConflictingObservations = texts.ToImmutable() } };
             }
-            bool SameTerms(ProjectedSource primary, ProjectedSource observed, NamedRule? primaryRule, ref string? canonical) {
+            bool SameTerms(ProjectedSource primary, ProjectedSource observed, ComplianceNamedLicenseRule? primaryRule, ref string? canonical) {
                 if(primary.Term.Text == observed.Term.Text && (primary.Term.Kind == observed.Term.Kind ||
                     primary.Term.Kind != TermKind.Name && observed.Term.Kind != TermKind.Name))
                     return true;
@@ -502,9 +502,8 @@ namespace Spdx.Compliance {
                 budget.Work.TakeProjectedCharacters(count, sourceSpan ? syntax.Root.Span : null);
                 return SpdxExpressionFormatter.FormatCanonicalCasing(syntax, SpdxLicenseRegistry.Default, token);
             }
-            NamedRule? NameRule(ProjectedSource? source) {
-                return source?.Term is { Kind: TermKind.Name, Text: { } text } &&
-                    policy.Rules.Names.TryGetValue(text, out var rule) ? rule : null;
+            ComplianceNamedLicenseRule? NameRule(ProjectedSource? source) {
+                return source?.Term is { Kind: TermKind.Name, Text: { } text } ? policy.Rules.FindNamedLicenseRule(text) : null;
             }
             static bool IsSubstantive(ProjectedSource source) {
                 return !source.FileOnly && !(source.Form == CycloneDxLicenseForm.Collection && !source.Malformed);

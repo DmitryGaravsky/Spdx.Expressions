@@ -1,6 +1,6 @@
 # Stable decision semantics
 
-Contract revision 1 defines the ordinary decision matrices in Spdx.Compliance 0.5.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
+Contract revision 1 defines the ordinary decision matrices in Spdx.Compliance 0.6.0. The unit of evaluation is one license declaration in one component context. The matrices define the decision at each parsed node. Global presence rules and component evidence can add an enclosing finding. The finding tree exposes decisions, selections and evidence. `ComplianceEvaluation.GetActionSummary()` returns current actions and contingent branch conditions under the rules below.
 
 Starting with 0.2.0, `EvaluateParsed` applies these rules to an admitted original syntax
 tree. `OrSelectionSet.ApplySelections` uses the same validation for exact selection
@@ -103,7 +103,7 @@ This table applies for every combination of unselected siblings, at every nestin
 * **Unknown (S1).** Missing license data, whole-field `NOASSERTION` and an exhausted expression budget can produce `Unknown` for the input. A syntactically valid, unrecognized license ID produces `Review / UnknownId`. The matrices cover operands of successfully parsed SPDX expressions. If a future input model admits an unknown operand, preserve missing information: `Allow AND Unknown` and `Deny OR Unknown` yield `Unknown` in the absence of an independent review reason. A proven denial on a mandatory route still yields `Deny`.
 * **Invalid (S2).** A malformed declaration, such as `MIT OR (`, fails as a whole. A stale, conflicting or invalid selection set is rejected atomically with `Invalid / SelectionMismatch`. No decisions are inferred from a usable prefix or a partly accepted set. `Invalid` as a hypothetical child has no public aggregation table. On a parsed declaration, an explicit presence ban can give the top-level `Deny / ProhibitedPresence` even for an unselected occurrence or a rejected selection. The underlying finding remains available.
 
-In 0.5.0, selection admission distinguishes a disproved binding from a check
+Since 0.5.0, selection admission distinguishes a disproved binding from a check
 that a limit interrupted. This applies to text and parsed evaluations,
 conclusion replay, evidence sets and CycloneDX occurrences.
 

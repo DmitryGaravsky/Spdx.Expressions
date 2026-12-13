@@ -7,15 +7,15 @@ catalogue lookup and reference resolution, and `NuGet.Versioning` for correction
 selectors. All operations work offline. Applications acquire policies, definitions,
 inventories, correction catalogs and SBOMs at their own I/O boundary.
 
-Install Spdx.Compliance 0.5.0 in your .NET 10 project.
+Install Spdx.Compliance 0.6.0 in your .NET 10 project.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.5.0 --source https://api.nuget.org/v3/index.json
+dotnet add package Spdx.Compliance --version 0.6.0 --source https://api.nuget.org/v3/index.json
 ```
 
 For distribution status and artifact checksums, see
-[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.5.0) and the
-[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.5.0).
+[NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.6.0) and the
+[tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.6.0).
 See [Testing](testing.md) for local verification.
 
 ## Operations
@@ -23,6 +23,7 @@ See [Testing](testing.md) for local verification.
 | Operation | Result |
 | --- | --- |
 | `CompliancePolicy.Load(policyStream, correctionCatalog, limits, cancellationToken)` | Immutable, schema-validated policy. Its identity includes the policy identifier, schema version and SHA-256 of the original bytes, plus the catalog digest when configured. |
+| [`policy.GetNamedLicenseRules()`](#inspect-named-license-rules) | Immutable groups of exact names, license spellings and owners in policy order. |
 | `policy.VerifyCorrection(assertion, subject, cancellationToken)` | Independent verification of a schema 2 subject selector, with catalog provenance, applicability and claim status. |
 | `ComplianceEngine.Evaluate(expression, policy, context, cancellationToken)` | Original text, requested and effective profiles, policy and SPDX registry identities, completion flag and a `ComplianceFinding` with the decision, stable reason, original UTF-16 spans and available evidence. |
 | `ComplianceEngine.EvaluateParsed(expression, policy, context, cancellationToken)` | The same policy evaluation using a successful `SpdxParsedExpression` and its original source. |
@@ -134,6 +135,55 @@ and evidence.
 `verifyConclusions` must be a Boolean if present. Explicit `null` and any use under
 schema 1 produce `InvalidPolicy`. The setting applies to CycloneDX. In-memory
 `EvaluateConclusion` continues to use its explicit trust mode.
+
+### Inspect named license rules
+
+Starting with 0.6.0, `policy.GetNamedLicenseRules()` returns an
+`ImmutableArray<ComplianceNamedLicenseRule>` for either policy schema.
+An omitted, null or empty `namedLicenses` list yields an empty array. Each call
+reads the same immutable snapshot, including after the policy stream closes.
+The method leaves the default JSON representation of the policy unchanged.
+
+For example, consider these entries in a policy.
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "name-example",
+  "namedLicenses": [
+    { "names": ["The MIT License", "MIT License"], "license": "mit" },
+    { "names": ["Example Terms"], "owner": "Example" },
+    { "names": ["Terms under review"] }
+  ]
+}
+```
+
+| Group | `Names` in order | `DeclaredLicense` | `License` | `Owner` |
+| --- | --- | --- | --- | --- |
+| 1 | The MIT License, MIT License | `mit` | `MIT` | null |
+| 2 | Example Terms | null | null | Example |
+| 3 | Terms under review | null | null | null |
+
+The loader preserves the decoded strings and group boundaries, even when two
+groups map to the same term. `License` uses catalogue spelling and retains any
+`+` suffix before [term alias rules](#exact-term-aliases-and-categories) apply.
+Use `DeclaredLicense` when a caller requires canonical spelling in the input.
+A mapping alone grants no permission. An expected owner still needs independent
+ownership evidence.
+
+Name comparison is ordinal. The loader rejects an exact duplicate anywhere in
+the list. It accepts distinct spellings such as `Example` and `EXAMPLE`.
+An application that ignores case should check for collisions across all groups
+before accepting an index. Its comparer leaves native CycloneDX evaluation unchanged.
+
+Run the [strict index example](../Spdx.Compliance.Examples/NamedLicenseExample.cs)
+from the checkout to see how a caller checks its configuration and handles a
+name such as `  mit in EXAMPLE form  `. It prints the ordered groups, finds
+`MIT` after trimming the input, and reports why it rejects each invalid index.
+
+```shell
+dotnet run --project Spdx.Compliance.Examples -c Release -- --named-licenses
+```
 
 ### Migrate a schema 1 policy
 

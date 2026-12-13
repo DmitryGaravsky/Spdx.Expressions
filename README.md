@@ -22,7 +22,7 @@ embedded catalogue is v3.29.0. These versions are independent of the package ver
 Source: [DmitryGaravsky/Spdx.Expressions](https://github.com/DmitryGaravsky/Spdx.Expressions).
 
 For component-level distribution policy and CycloneDX 1.6 analysis, see the separate
-[Spdx.Compliance 0.5.0 package](docs/compliance.md). It evaluates a primary declaration,
+[Spdx.Compliance 0.6.0 package](docs/compliance.md). It evaluates a primary declaration,
 an optional designated conclusion and additional attributed observations as one
 [evidence set](docs/compliance-evidence.md). Policy decisions and aggregate reports
 retain source coordinates, coverage and action eligibility. Both CycloneDX
@@ -30,6 +30,8 @@ operations apply document-wide evidence budgets and report the first affected
 locations. Use `HasMatchingEvidence()` to check a detailed report before reuse. Its
 [residual review query](docs/compliance.md#report-residual-review-concerns) reports
 classified source occurrences after choice binding and local route pruning.
+Use [validated name rules](docs/compliance.md#inspect-named-license-rules) to
+compare configured spellings with canonical terms or check names for collisions.
 
 Spdx.Expressions 1.2.0 adds typed parser limit evidence and lets callers recheck
 an existing syntax tree against tighter budgets. The machine-readable
