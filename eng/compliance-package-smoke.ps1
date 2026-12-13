@@ -42,7 +42,7 @@ $dependencies = [Security.SecurityElement]::Escape($DependencySource)
 Copy-Item -LiteralPath "$root/global.json" -Destination $workspace
 $examples = "$root/Spdx.Compliance.Examples"
 Copy-Item -LiteralPath "$examples/Program.cs", "$examples/EvidenceExample.cs", "$examples/EvidenceSetExample.cs",
-    "$examples/ReviewExample.cs", "$examples/PersistenceExample.cs" -Destination $workspace
+    "$examples/ReviewExample.cs", "$examples/PersistenceExample.cs", "$examples/NamedLicenseExample.cs" -Destination $workspace
 @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
@@ -160,6 +160,31 @@ $expectedCollision = $expectedCollision.Replace("`r`n", "`n")
 if (-not $reviewOutput.Contains("`n$expectedCollision`n", [StringComparison]::Ordinal)) {
     throw 'The packaged review example did not distinguish group kinds and JSON-escaped category IDs.'
 }
+Invoke-Checked @options -Arguments @('bin/Release/net10.0/Consumer.dll', '--named-licenses') -LogBase "$output/named-licenses"
+$expectedNames = @'
+Rule: Example MIT License, MIT in example form -> MIT
+Rule: Example BSD Terms -> BSD-2-Clause
+Rule: Example MIT Grant -> MIT
+Lookup [Example MIT License] = MIT
+Lookup [  mit in EXAMPLE form  ] = MIT
+Lookup [Example BSD Terms] = BSD-2-Clause
+Lookup [Example MIT Grant] = MIT
+Lookup [Unknown name] = (no match)
+Lookup [  ] = (no match)
+Case collision: Duplicate name under ordinal case-insensitive comparison ('EXAMPLE TERMS').
+Noncanonical target: Configured license differs from the canonical term ('mit' -> 'MIT').
+Deprecated target: Expected an active SPDX license ID ('GPL-2.0').
+Plus term: Expected an active SPDX license ID ('GPL-2.0-only+').
+Control character: Name contains a control character.
+Names-only rule: Expected a license mapping.
+Owner-only rule: Expected a license mapping.
+Missing array: Expected a namedLicenses array.
+Null array: Expected a namedLicenses array.
+'@
+$namesOutput = (Get-Content -LiteralPath "$output/named-licenses.stdout.log") -join "`n"
+if ($namesOutput -cne $expectedNames.Replace("`r`n", "`n")) {
+    throw 'The packaged named licenses example did not preserve groups, look up aliases or reject unsupported rules as expected.'
+}
 # Compile the documented programs alone against the same isolated package.
 $snippet = [IO.Directory]::CreateDirectory("$workspace/snippet").FullName
 Copy-Item -LiteralPath "$workspace/Consumer.csproj" -Destination $snippet
@@ -184,4 +209,5 @@ foreach ($file in 'Spdx.Compliance/README.md', 'docs/compliance-evidence.md') {
     version = $Version; workspace = $workspace; dependencies = $dependencyVersions; expressionsSha256 = $expressionsHash.ToLowerInvariant()
     standaloneSnippetsPassed = $count
     jsonExample = 'evidence.stdout.log'; evidenceExample = 'evidence-set.stdout.log'
-    reviewExample = 'review.stdout.log'; passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"
+    reviewExample = 'review.stdout.log'; namedLicenseExample = 'named-licenses.stdout.log'
+    passed = $true } | ConvertTo-Json | Set-Content -Encoding utf8 "$output/result.json"

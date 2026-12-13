@@ -101,6 +101,8 @@ Spdx.Expressions APIs and keeps policy, CycloneDX and correction models out of t
 parser assembly.
 
 ```text
+Policy JSON ──→ validated name groups ──→ GetNamedLicenseRules() in source order
+                                    └──→ ordinal lookup for component evaluation
 CycloneDX 1.6 JSON ──→ bounded traversal ──→ component fields, eligible pair, presence and corrections
 Direct conclusion ───→ original declaration and designated conclusion
 Evidence set ────────→ bounded field assessments, optional pair and observations
@@ -126,6 +128,10 @@ Single declaration ──→ ordinary finding tree ──→ alternative analysi
 Spdx.Compliance ──→ Spdx.Expressions (field reader, catalogue, reference context)
                  └→ NuGet.Versioning (package versions and selectors)
 ```
+
+Policy loading builds the [ordered rule view](compliance.md#inspect-named-license-rules)
+and the exact name index together. The public view preserves the configured
+license spelling before canonicalization. Evaluation uses the validated term.
 
 The same distribution rules evaluate single expressions, original conclusion sources
 and component declarations. The conclusion and CycloneDX paths combine ordinary

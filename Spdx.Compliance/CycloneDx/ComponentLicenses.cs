@@ -157,7 +157,8 @@ namespace Spdx.Compliance {
                 return new(Invalid, FieldEmpty);
             if(IsFileReference(name))
                 return new(Review, FileOnly);
-            if(!policy.Rules.Names.TryGetValue(name, out var rule))
+            var rule = policy.Rules.FindNamedLicenseRule(name);
+            if(rule is null)
                 return new(Review, NamedTerms);
             if(rule.License is { } license) {
                 var term = new PolicyTerm(license);

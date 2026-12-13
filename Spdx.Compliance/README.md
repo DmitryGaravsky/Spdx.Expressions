@@ -7,7 +7,7 @@ attributed license evidence and CycloneDX 1.6 component occurrences against a
 caller-supplied distribution policy.
 
 ```shell
-dotnet add package Spdx.Compliance --version 0.5.0
+dotnet add package Spdx.Compliance --version 0.6.0
 ```
 
 This example checks a package's license field alongside an independently recorded
@@ -98,6 +98,15 @@ A verified correction confirms the assertion matches the pinned rule. Distributi
 applicable policy rules and evidence. A complete document report describes the evaluated
 occurrences and does not issue a release approval.
 
+## Reading name rules in 0.6.0
+
+Call `policy.GetNamedLicenseRules()` to list the validated groups in policy order.
+Each group keeps its exact `Names`. For a target written as `mit`, `DeclaredLicense`
+is `mit` and `License` is `MIT`. Both are null for an owner rule or an unmapped
+group. Check `Owner` separately. Applications can use this view to detect collisions
+before building a case-insensitive lookup. CycloneDX evaluation still matches names
+exactly and applies the policy to the mapped term.
+
 ## Upgrading from 0.4.0
 
 - Both CycloneDX entry points share four evidence budgets across the document.
@@ -116,7 +125,7 @@ occurrences and does not issue a release approval.
 The application supplies all policy data and evidence. Evaluation performs no network
 or filesystem access.
 
-See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.5.0/docs/compliance.md)
-and the [license evidence guide](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.5.0/docs/compliance-evidence.md).
-Check package availability on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.5.0)
-and find distributed assets and checksums in the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.5.0).
+See the [policy schema, migration guide and runnable examples](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.6.0/docs/compliance.md)
+and the [license evidence guide](https://github.com/DmitryGaravsky/Spdx.Expressions/blob/compliance-v0.6.0/docs/compliance-evidence.md).
+Check package availability on [NuGet](https://www.nuget.org/packages/Spdx.Compliance/0.6.0)
+and find distributed assets and checksums in the [tagged release](https://github.com/DmitryGaravsky/Spdx.Expressions/releases/tag/compliance-v0.6.0).
